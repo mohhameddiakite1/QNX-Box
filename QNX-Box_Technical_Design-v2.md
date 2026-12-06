@@ -1,0 +1,255 @@
+# QNX-Box: Technical Design & Architecture Specification
+
+**Version:** 1.1  
+**Target Platform:** QNX Neutrino RTOS 8.0 (`x86_64` & `aarch64le`) via QEMU  
+**Hackathon Category:** Developer Tooling & Host Tools *(Bonus Eligibility: Best Codelab / Tutorial & Best use of QNX-specific Technologies)*
+
+---
+
+## 1. System Overview & Architectural Goals
+
+**QNX-Box** is a cross-platform CLI orchestrator and local **Flask Web Control Studio** that standardizes building, packaging, deploying, profiling, and CI-testing QNX 8.0 software across **Windows, Linux, and macOS (Intel & Apple Silicon)**.
+
+### Core Design Principles
+1. **CLI-First, UI-Backed:** All core orchestration lives inside a headless Python package (`qnx_box/core/`) invoked via `python qnx_box.py`. The Flask web server (`python qnx_box.py studio`) wraps the exact same Python APIs without duplicating business logic.
+2. **Host OS Transparency:** Developers define their project once in `qnx.yaml`. `QNX-Box` automatically selects native QNX SDP 8.0 execution on Windows/Linux or a persistent Ubuntu+SDP Docker build container on macOS.
+3. **Zero-Config Shared Library & Image Management:** Automatically inspects compiled ELF binaries to bundle required `.so` libraries and caches QEMU images/active VM state in `~/.qnx-box/` for fast iterative runs.
+4. **Native QNX Observability:** Deploys a lightweight C helper (`qnx-agent`) inside QNX 8.0 to measure exact hardware execution time (`ClockCycles()`) and inspect `/proc` kernel state without extra network ports.
+
+---
+
+## 2. End-to-End Architecture & Data Flow
+
+```text
++-----------------------------------------------------------------------------------+
+| HOST MACHINE (Windows / Linux / macOS Intel & Apple Silicon)                      |
+|                                                                                   |
+|  [ CLI: `python qnx_box.py run` ]   [ Flask Web Studio: `python qnx_box.py studio`]|
+|               |                                      |                            |
+|               +------------------+-------------------+                            |
+|                                  v                                                |
+|                  +-------------------------------+                                |
+|                  |   qnx_box/core/ Orchestrator  |                                |
+|                  +-------------------------------+                                |
+|                     |            |            |                                   |
+|        +------------+            |            +-------------+                     |
+|        v                         v                          v                     |
+| [Compiler Driver]        [ELF .so Bundler]          [QEMU VM Manager]             |
+| - Windows: .bat+qcc      - nto*-readelf -d          - Hybrid Image Loader         |
+| - Linux/CI: .sh+qcc      - Collects QNX .so         - Ephemeral Port Allocator    |
+| - macOS: Docker+qcc        from $QNX_TARGET         - ~/.qnx-box/state.json       |
+|        |                         |                          |                     |
+|        +------------+------------+                          |                     |
+|                     v                                       v                     |
+|           [ Build Bundle (.tar / dir) ] ---------> [ SSH/SFTP Deployer ]          |
++-------------------------------------------------------------|---------------------+
+                                                              | (Paramiko over TCP)
+                                                              v
++-----------------------------------------------------------------------------------+
+| QNX 8.0 NEUTRINO RTOS TARGET (Headless QEMU VM: x86_64 or aarch64le)              |
+|                                                                                   |
+|  /tmp/qnx-box/                                                                    |
+|   ├── qnx-agent          <-- Native QNX C Wrapper (ClockCycles() + /proc devctl)  |
+|   ├── <user_binary>      <-- Cross-compiled QNX ELF Executable                    |
+|   └── lib/*.so           <-- Auto-bundled QNX Shared Libraries                    |
+|                                                                                   |
+|  Outputs: stdout/stderr -> Streamed to Host | /tmp/telemetry.json -> Pulled Host  |
++-----------------------------------------------------------------------------------+
+```
+
+---
+
+## 3. Technology Stack
+
+| Layer | Technology / Library | Purpose |
+| :--- | :--- | :--- |
+| **CLI Entrypoint** | Python 3.10+, `argparse`, `PyYAML` (`requirements.txt`) | Cross-platform terminal commands (`init`, `build`, `run`, `test`, `export-ci`, `studio`) |
+| **Web Server & Streaming** | `Flask`, Server-Sent Events (`text/event-stream`) | Serves `studio-ui/`, exposes REST endpoints, and streams live build/QNX logs |
+| **Host Build Drivers** | `subprocess`, `docker` (Docker SDK for Python) | Invokes native Windows/Linux `qnxsdp-env` or macOS Docker SDP build container |
+| **ELF & Dependency Tools** | QNX SDP 8.0 `nto*-readelf`, `qcc`, `mkqnximage` | Cross-compilation, `.so` dependency resolution, and QEMU system image generation |
+| **VM & Target Transport** | `qemu-system-x86_64` / `aarch64`, `paramiko` | Headless VM lifecycle, dynamic port forwarding, SFTP upload, SSH execution |
+| **Web Control Studio UI** | Vanilla HTML5/CSS3/JS *(or React/TS)* | Dashboard controls, live terminal console, telemetry cards, GitHub Actions exporter |
+| **QNX Target Companion** | C11 compiled with QNX `qcc` (`<sys/neutrino.h>`, `<sys/procfs.h>`) | Runs inside QNX 8.0 to measure `ClockCycles()` runtime and inspect `/proc` |
+
+---
+
+## 4. Declarative Project Configuration (`qnx.yaml`)
+
+Every QNX project managed by `QNX-Box` uses a root `qnx.yaml` file generated by `python qnx_box.py init`:
+
+```yaml
+project:
+  name: my-qnx-app
+
+target:
+  arch: auto              # "auto" (matches host), "x86_64", or "aarch64le"
+  memory: 512M
+  image_path: ""          # Optional: path to existing QNX 8.0 QEMU VM image/dir.
+                          # If empty, QNX-Box auto-generates & caches via mkqnximage.
+
+sdp:
+  path: ""                # Optional override; defaults to $QNX_SDP_PATH or C:\qnx800 / ~/qnx800
+
+build:
+  system: cmake           # Auto-detected: "cmake", "makefile", or "single-file"
+  cmd: cmake -B .qnx-box/build -DCMAKE_TOOLCHAIN_FILE=.qnx-box/qnx800.toolchain.cmake && cmake --build .qnx-box/build
+  artifact: .qnx-box/build/my-qnx-app
+
+run:
+  cmd: ./my-qnx-app
+  test_cmd: ./my-qnx-app --test
+  timeout_sec: 30
+```
+
+### Auto-Detection Rules (`python qnx_box.py init`)
+1. **`CMakeLists.txt` present:** Generates `.qnx-box/qnx800.toolchain.cmake` (configuring `CMAKE_SYSTEM_NAME QNX`, `qcc`, and target sysroot) and populates `cmake` build commands.
+2. **`Makefile` present:** Sets `build.cmd: make`.
+3. **Raw `.c`/`.cpp` files only:** Sets `build.cmd: qcc -Vgcc_nto${QNX_ARCH} src/*.c -o .qnx-box/build/app`.
+
+---
+
+## 5. Module-by-Module Engineering Specification
+
+### 5.1 Repository Layout
+```text
+qnx-box/
+├── LICENSE                         # MIT License (detectable at repo root)
+├── README.md                       # Setup guide + "Evidence of QNX 8.0 Use"
+├── CODELAB.md                      # Step-by-step tutorial (Best Codelab prize)
+├── requirements.txt                # Standard pip dependencies (Flask, PyYAML, paramiko, docker)
+├── qnx_box.py                      # Root CLI entrypoint (`python qnx_box.py <cmd>`)
+├── qnx_box/                        # [PERSON 1] Python Core Engine & Flask Server
+│   ├── __init__.py
+│   ├── cli.py                      # CLI commands: init, build, run, test, export-ci, studio
+│   ├── server.py                   # Flask REST API + SSE log streaming server
+│   └── core/
+│       ├── config.py               # qnx.yaml parser, 3-tier SDP discovery, CMake generator
+│       ├── compilers/
+│       │   ├── base.py             # Abstract CompilerDriver interface
+│       │   ├── windows.py          # Native cmd.exe + qnxsdp-env.bat driver
+│       │   ├── linux.py            # Native bash + qnxsdp-env.sh (Linux & GitHub Actions)
+│       │   └── mac_docker.py       # Docker container build wrapper for macOS
+│       ├── bundler.py              # Parses `nto*-readelf -d` to resolve & stage .so libs
+│       ├── qemu_manager.py         # Hybrid image loader, ephemeral port finder, warm VM state
+│       ├── deployer.py             # Paramiko SFTP upload, qnx-agent execution, log collector
+│       └── ci_generator.py         # Generates .github/workflows/qnx-ci.yml
+├── studio-ui/                      # [PERSON 2] Web Control Studio Frontend
+│   ├── index.html
+│   ├── styles.css
+│   └── app.js                      # Connects to Flask REST & SSE endpoints
+├── target-agent/                   # [PERSON 2] Native QNX 8.0 C Telemetry Helper
+│   ├── Makefile
+│   └── src/
+│       └── main.c                  # ClockCycles() execution wrapper + /proc DCMD_PROC_INFO
+├── examples/                       # [PERSON 2] Ready-to-Run QNX 8.0 Sample Projects
+│   ├── 01-hello-qnx/
+│   ├── 02-ipc-demo/                # Native QNX ChannelCreate / MsgSend / MsgReceive
+│   └── 03-realtime-timer/          # High-resolution QNX timer + ClockCycles() jitter test
+└── .github/workflows/qnx-ci.yml    # Live CI/CD pipeline testing QNX-Box on GitHub Actions
+```
+
+---
+
+### 5.2 Core Engine Modules (`qnx_box/core/` — MD)
+
+1. **`config.py` (SDP Discovery & Architecture Resolution):**
+   * **3-Tier SDP Lookup:** Checks `qnx.yaml` (`sdp.path`) -> environment variable (`QNX_SDP_PATH` or `QNX_TARGET`) -> standard paths (`C:\qnx800`, `~/qnx800`).
+   * **Architecture Mapping:**
+     * `x86_64` -> compiler `-Vgcc_ntox86_64`, readelf `ntox86_64-readelf`, QEMU `qemu-system-x86_64`
+     * `aarch64le` -> compiler `-Vgcc_ntoaarch64le`, readelf `ntoaarch64-readelf`, QEMU `qemu-system-aarch64`
+
+2. **`compilers/` (Cross-Platform Build Drivers):**
+   * **`WindowsCompiler`:** Executes `cmd.exe /c ""{sdp_path}\qnxsdp-env.bat" && {build_cmd}"` inside the project root.
+   * **`LinuxCompiler`:** Executes `bash -c "source '{sdp_path}/qnxsdp-env.sh' && {build_cmd}"`. Used natively on Linux desktops and inside GitHub Actions Ubuntu runners.
+   * **`MacDockerCompiler`:** Mounts the project directory into a persistent local Docker image (`qnx-sdp-800:latest` containing Linux SDP 8.0 + `.qnx` license) via `docker run --rm -v "{project_dir}:/workspace" -w /workspace qnx-sdp-800:latest bash -c "source /opt/qnx800/qnxsdp-env.sh && {build_cmd}"`.
+
+3. **`bundler.py` (ELF Shared Library Resolver):**
+   * Runs `{arch}-readelf -d {artifact_path}` and parses all `NEEDED` library entries (e.g., `libsocket.so.4`, `libc++.so.1`).
+   * Locates matching `.so` binaries inside `$QNX_TARGET/{arch}/lib` and `$QNX_TARGET/{arch}/usr/lib` and stages non-base shared libraries into `.qnx-box/bundle/lib/`.
+
+4. **`qemu_manager.py` (Hybrid Image & Warm VM Lifecycle):**
+   * **Image Resolution:** Uses `target.image_path` if specified in `qnx.yaml`; otherwise checks `~/.qnx-box/images/{arch}/` and invokes `mkqnximage --type=qemu --arch={arch}` if not cached.
+   * **Warm VM State (`~/.qnx-box/state.json`):** Stores `{"pid": 18420, "ssh_port": 54122, "arch": "x86_64", "image": "..."}`. On `run`, checks if the PID is alive and SSH responds; if so, reuses the running VM in <1 second. Otherwise allocates a free local TCP port (`socket.bind(('', 0))`), launches QEMU headlessly with `-netdev user,id=net0,hostfwd=tcp::{port}-:22`, and polls SSH until ready.
+   * **CI Ephemeral Mode (`--ci`):** Tears down the QEMU process cleanly after test execution completes.
+
+5. **`deployer.py` (SFTP Sync & `qnx-agent` Execution):**
+   * Connects via `paramiko` to `127.0.0.1:{ssh_port}` (`qnxuser` / `qnxuser`).
+   * Uploads the compiled binary, `lib/*.so`, and pre-compiled `qnx-agent` binary into `/tmp/qnx-box/`.
+   * Executes:
+     ```sh
+     LD_LIBRARY_PATH=/tmp/qnx-box/lib /tmp/qnx-box/qnx-agent --exec /tmp/qnx-box/{binary} {args}
+     ```
+   * Streams live `stdout`/`stderr` to the CLI/SSE queue, pulls `/tmp/qnx-box/telemetry.json` via SFTP, and returns the exact exit code of the user's binary.
+
+---
+
+### 5.3 Target Companion (`target-agent/src/main.c` — YK)
+
+Compiled with QNX `qcc` for both `x86_64` and `aarch64le`, `qnx-agent` supports two lightweight CLI modes:
+
+1. **`--exec <binary> [args...]` (Execution & Microsecond Profiler):**
+   * Records `uint64_t t_start = ClockCycles();`.
+   * Forks and `execvp()`s the user's binary, waiting via `waitpid()` to capture its exact exit status.
+   * Records `uint64_t t_end = ClockCycles();` and computes elapsed microseconds using `SYSPAGE_ENTRY(qtime)->cycles_per_sec`.
+   * Queries `/proc` via `DCMD_PROC_INFO` to snapshot active process/thread counts and writes `/tmp/qnx-box/telemetry.json`:
+     ```json
+     {
+       "exec_time_us": 384,
+       "exit_code": 0,
+       "cycles_per_sec": 2992000000,
+       "process_count": 18,
+       "processes": [
+         {"pid": 4105, "name": "my-qnx-app", "threads": 1, "priority": 10}
+       ]
+     }
+     ```
+2. **`--stats` (On-Demand System Snapshot):**
+   * Scans `/proc/<pid>/as` with `devctl(fd, DCMD_PROC_INFO, ...)` and prints live JSON process, thread, and scheduling priority data to `stdout` for the Web Control Studio system monitor panel.
+
+---
+
+## 6. CLI & Flask REST/SSE API Contract
+
+### 6.1 CLI Commands (`python qnx_box.py <command>`)
+* `python qnx_box.py init` — Detects project type (`CMake`, `Makefile`, C/C++) and generates `qnx.yaml` (+ `.qnx-box/qnx800.toolchain.cmake`).
+* `python qnx_box.py build` — Compiles the project for the target architecture and bundles `.so` dependencies.
+* `python qnx_box.py run` — Builds (if needed), boots/reuses QEMU, deploys artifacts + `qnx-agent`, executes `run.cmd`, and prints output + telemetry.
+* `python qnx_box.py test [--ci]` — Runs `test_cmd` inside QNX 8.0, exits with the target binary's exit code (`0` or non-zero), and cleans up QEMU if `--ci` is passed.
+* `python qnx_box.py export-ci` — Writes a ready-to-use `.github/workflows/qnx-ci.yml` into the repository.
+* `python qnx_box.py studio [--port 5050]` — Starts the Flask server and opens the Web Control Studio in the default browser.
+
+### 6.2 Flask API Endpoints (`qnx_box/server.py` <-> `studio-ui/`)
+
+| Endpoint | Method | Request Body | Response JSON |
+| :--- | :--- | :--- | :--- |
+| `/` | `GET` | — | Serves `studio-ui/index.html` |
+| `/api/status` | `GET` | — | `{"host_os": "Windows", "arch": "x86_64", "sdp_found": true, "qemu_running": true, "ssh_port": 54122}` |
+| `/api/project` | `GET` | — | Returns parsed `qnx.yaml` configuration and detected project files |
+| `/api/build` | `POST` | `{"arch": "x86_64"}` | `{"success": true, "artifact": "...", "bundled_libs": ["libsocket.so.4"], "build_ms": 620}` |
+| `/api/run` | `POST` | `{"mode": "run"}` *(or `"test"`)* | `{"success": true, "exit_code": 0, "telemetry": {"exec_time_us": 384, "processes": [...]}}` |
+| `/api/stats` | `GET` | — | Runs `qnx-agent --stats` on active QEMU VM and returns live QNX `/proc` JSON |
+| `/api/export-ci` | `POST` | `{"write_file": true}` | `{"yaml": "name: QNX 8.0 CI...", "path": ".github/workflows/qnx-ci.yml"}` |
+| `/api/logs/stream` | `GET` | — | Server-Sent Events (`text/event-stream`) pushing real-time build & QNX `stdout` lines |
+
+---
+
+## 7. Cross-Platform Execution Matrix
+
+| Host Platform | Detection (`platform`) | Build Execution | QEMU Execution | Target Arch Default |
+| :--- | :--- | :--- | :--- | :--- |
+| **Windows 10/11** | `Windows` (`AMD64`) | Native `qnxsdp-env.bat` + `qcc` | Native `qemu-system-x86_64` (`-accel whpx` fallback TCG) | `x86_64` |
+| **Linux / GitHub Actions** | `Linux` (`x86_64`) | Native `qnxsdp-env.sh` + `qcc` | Native `qemu-system-x86_64` (`-enable-kvm` fallback TCG) | `x86_64` |
+| **macOS (Intel)** | `Darwin` (`x86_64`) | `DockerCompiler` (`qnx-sdp-800` container) | Native Homebrew `qemu-system-x86_64` (`-accel hvf`) | `x86_64` |
+| **macOS (Apple Silicon)** | `Darwin` (`arm64`) | `DockerCompiler` (`qnx-sdp-800` container) | Native Homebrew `qemu-system-aarch64` (`-accel hvf`) | `aarch64le` |
+
+---
+
+## 8. Hackathon Compliance & Submission Checklist
+
+* **Public Open-Source Repository:** Hosted on GitHub with an MIT `LICENSE` file at the repository root so GitHub's license badge is automatically detected.
+* **Explicit Evidence of QNX 8.0 Use:**
+  1. Direct orchestration of QNX SDP 8.0 `qcc`, `mkqnximage`, and `nto*-readelf` in `qnx_box/core/`.
+  2. Auto-generated QNX 8.0 CMake toolchain (`qnx800.toolchain.cmake`).
+  3. Native QNX 8.0 C target binary (`target-agent/src/main.c`) using `ClockCycles()` and QNX `/proc` `devctl()` APIs.
+  4. Working QNX 8.0 sample applications (`examples/01-hello-qnx`, `02-ipc-demo`, `03-realtime-timer`) verified via live GitHub Actions CI.
+* **Bonus Prize Readiness:** `CODELAB.md` at the repository root provides a reproducible 10-minute walkthrough for newcomers to build, run, and CI-test their first QNX 8.0 application using `QNX-Box`.
