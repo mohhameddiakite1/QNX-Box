@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>QNX-Box Control Studio</title>
+    <link rel="stylesheet" href="/studio/styles.css">
+  </head>
+  <body>
+    <main>
+      <h1>QNX-Box Control Studio</h1>
+      <section id="status">Loading status...</section>
+      <div class="actions">
+        <button data-action="/api/build">Build</button>
+        <button data-action="/api/run" data-mode="run">Run</button>
+        <button data-action="/api/run" data-mode="test">Test</button>
+        <button id="export-ci">Export CI</button>
+      </div>
+      <pre id="terminal" aria-live="polite"></pre>
+      <section id="telemetry"></section>
+    </main>
+    <script src="/studio/app.js"></script>
+  </body>
+</html>
