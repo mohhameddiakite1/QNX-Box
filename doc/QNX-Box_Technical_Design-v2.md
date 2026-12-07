@@ -83,12 +83,14 @@ project:
 
 target:
   arch: auto              # "auto" (matches host), "x86_64", or "aarch64le"
-  memory: 512M
+  cpus: 2                 # Maps to -smp <cpus>
+  memory: 1G              # Maps to -m <memory>
+  extra_qemu_args: []     # Optional escape hatch for extra QEMU flags (e.g., ["-device", "usb-mouse"])
   image_path: ""          # Optional: path to existing QNX 8.0 QEMU VM image/dir.
                           # If empty, QNX-Box auto-generates & caches via mkqnximage.
 
 sdp:
-  path: ""                # Optional override; defaults to $QNX_SDP_PATH or C:\qnx800 / ~/qnx800
+  path: ""                # Optional override; auto-discovers \$QNX_SDP_PATH, ~/qnx806, C:\qnx800, or ~/qnx800
 
 build:
   system: cmake           # Auto-detected: "cmake", "makefile", or "single-file"
@@ -99,6 +101,7 @@ run:
   cmd: ./my-qnx-app
   test_cmd: ./my-qnx-app --test
   timeout_sec: 30
+  max_latency_us: 0       # Optional real-time threshold in microseconds (0 = disabled)
 ```
 
 ### Auto-Detection Rules (`python qnx_box.py init`)
