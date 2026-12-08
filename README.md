@@ -7,6 +7,58 @@ QNX-Box removes the manual setup friction of QNX SDP 8.0 development. Define you
 > **Project Status — Active development**  
 > The core repository structure, CLI entrypoint, Flask Control Studio UI, and endpoint skeletons are in place and runnable. Full QNX SDP 8.0 compilation, QEMU orchestration, `qnx-agent` telemetry, and sample workloads are currently under active development.
 
+## Roadmap Task Status
+
+Status is based on implementation and verification to date. See the [full roadmap](doc/QNX-Box_Roadmap-v2.md) for task details.
+
+**10 complete** &nbsp; ✅  **6 partial** &nbsp; 🟡  **10 pending** &nbsp; ⏳
+
+### Setup & Windows Core
+
+| Status | Task |
+|:---:|---|
+| ✅ **Done** | Install QNX SDP 8.0 and QEMU on Windows; verify `qcc`. |
+| ✅ **Done** | Boot a QNX 8.0 QEMU image and verify SSH access. |
+| 🟡 **Partial** | Agree on the shared `qnx_box/core/` API signatures. |
+| ✅ **Done** | Implement configuration parsing, project detection, toolchain generation, and SDP discovery. |
+| ✅ **Done** | Implement the Windows QNX compiler driver. |
+| ✅ **Done** | Wire up `qnx-box init` and `qnx-box build`; verify a Windows QNX build. |
+| ✅ **Done** | Implement ELF dependency parsing and shared-library bundling. |
+| ✅ **Done** | Implement QEMU image lifecycle, port allocation, warm state, and CI teardown. |
+| 🟡 **Partial** | Implement SSH/SFTP deployment, execution, output capture, and telemetry retrieval; `qnx-agent` integration remains unfinished. |
+| ✅ **Done** | Wire up `qnx-box run` and `qnx-box test --ci`; verify Windows execution. |
+| ✅ **Done** | Implement `qnx_box/core/ci_generator.py` and `qnx-box export-ci`. |
+
+### Cross-Platform Drivers & Target Agent
+
+| Status | Task |
+|:---:|---|
+| ⏳ **Pending** | Implement the native Linux compiler driver. |
+| ⏳ **Pending** | Implement and verify the macOS Docker compiler driver. |
+| ⏳ **Pending** | Implement `qnx-agent --exec` profiling and telemetry output. |
+| ⏳ **Pending** | Implement `qnx-agent --stats` process statistics. |
+| ⏳ **Pending** | Compile and test `qnx-agent` in QEMU. |
+
+### Samples & Web Studio
+
+| Status | Task |
+|:---:|---|
+| ✅ **Done** | Implement the `01-hello-qnx` sample project. |
+| ⏳ **Pending** | Implement the `02-ipc-demo` sample project. |
+| ⏳ **Pending** | Implement the `03-realtime-timer` sample project. |
+| 🟡 **Partial** | Implement and wire all Flask backend endpoints to core functionality. |
+| 🟡 **Partial** | Build the dashboard and status bar with live host, target, SDP, and QEMU status. |
+| 🟡 **Partial** | Wire build/run/test controls and stream live output through SSE. |
+| 🟡 **Partial** | Complete telemetry panels and the CI workflow preview/copy/save UI. |
+
+### Integration & Release
+
+| Status | Task |
+|:---:|---|
+| ⏳ **Pending** | Verify the generated workflow by running QNX tests on GitHub Actions. |
+| ⏳ **Pending** | Write the beginner `CODELAB.md` tutorial. |
+| ⏳ **Pending** | Finalize the project and record the cross-platform demo video. |
+
 ---
 
 ## Architecture Overview
