@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from flask import Flask, jsonify, send_from_directory
+from flask import Flask, jsonify, request, send_from_directory
 
 from qnx_box.core.config import load_project
 
@@ -49,7 +49,16 @@ def create_app() -> Flask:
 
     @app.post("/api/export-ci")
     def export_ci():
-        return jsonify({"yaml": "", "path": ".github/workflows/qnx-ci.yml"})
+        from qnx_box.core.ci_generator import export_ci as generate_export
+        from qnx_box.core.config import ConfigError
+
+        body = request.get_json(silent=True) or {}
+        write_file = body.get("write_file", True)
+        try:
+            result = generate_export(".", write_file=bool(write_file))
+            return jsonify(result)
+        except (ConfigError, OSError) as exc:
+            return jsonify({"yaml": "", "path": ".github/workflows/qnx-ci.yml", "written": False, "error": str(exc)}), 400
 
     @app.get("/api/logs/stream")
     def logs():

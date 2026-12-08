@@ -4,7 +4,7 @@
 
 | Component | Path | Owner | What It Does | Why It's Needed |
 | :--- | :--- | :--- | :--- | :--- |
-| **CLI Entrypoint** | `qnx_box.py` | MD | Provides terminal commands (`init`, `build`, `run`, `test`, `export-ci`, `studio`). | Lets developers and GitHub Actions run QNX workflows with one command. |
+| **CLI Entrypoint** | `setup.py`, `qnx_box/cli.py` | MD | Installs the `qnx-box` command and provides (`init`, `build`, `run`, `test`, `export-ci`, `studio`). | Lets developers and GitHub Actions run QNX workflows with one command. |
 | **Config & Toolchain Discovery** | `qnx_box/core/config.py` | MD | Parses `qnx.yaml`, finds QNX SDP 8.0 on the machine, and generates `qnx800.toolchain.cmake`. | Eliminates manual environment variable setup and CMake cross-compile config. |
 | **Cross-Platform Compilers** | `qnx_box/core/compilers/` | MD | Runs `qcc` natively on Windows/Linux or via a Docker container on macOS. | Lets Windows, Linux, and Mac teammates build the exact same project seamlessly. |
 | **ELF `.so` Bundler** | `qnx_box/core/bundler.py` | MD | Scans compiled QNX binaries (`nto*-readelf`) and copies required `.so` libraries. | Prevents *"error loading shared libraries"* crashes when running apps on QNX. |
@@ -40,16 +40,16 @@
 #### Milestone 1: Config & Native Windows Compilation (`init` + `build`)
 * [ ] **Implement `qnx_box/core/config.py`:** Parse `qnx.yaml`, auto-detect CMake/Makefile/C projects for `qnx-box init`, generate `.qnx-box/qnx800.toolchain.cmake`, and implement 3-tier QNX SDP 8.0 auto-discovery (`qnx.yaml` -> `QNX_SDP_PATH` -> `C:\qnx800` / `~/qnx800`).
 * [ ] **Implement `qnx_box/core/compilers/windows.py`:** Execute `cmd.exe /c ""{sdp_path}\qnxsdp-env.bat" && {build_cmd}"` and capture build logs.
-* [ ] **Wire up `qnx_box.py init` and `qnx_box.py build`:** Verify compiling a sample C file on Windows produces a valid QNX ELF binary.
+* [ ] **Wire up `qnx-box init` and `qnx-box build`:** Verify compiling a sample C file on Windows produces a valid QNX ELF binary.
 
 #### Milestone 2: `.so` Bundler, QEMU Manager & SSH Deployer (`run` + `test`)
 * [ ] **Implement `qnx_box/core/bundler.py`:** Run `nto*-readelf -d` on compiled binaries to parse `NEEDED` `.so` libraries and stage them into `.qnx-box/bundle/lib/`.
 * [ ] **Implement `qnx_box/core/qemu_manager.py`:** Support `target.image_path` or auto-generate/cache via `mkqnximage --type=qemu`, allocate free local TCP ports, and track warm VM state in `~/.qnx-box/state.json` (plus `--ci` teardown).
 * [ ] **Implement `qnx_box/core/deployer.py`:** Upload binary + `lib/*.so` + `qnx-agent` via `paramiko` SFTP, execute over SSH (wrapping with `qnx-agent --exec` when present), stream live `stdout`/`stderr`, and pull `telemetry.json`.
-* [ ] **Wire up `qnx_box.py run` and `qnx_box.py test [--ci]`:** Verify full build-to-QEMU CLI execution on Windows.
+* [ ] **Wire up `qnx-box run` and `qnx-box test [--ci]`:** Verify full build-to-QEMU CLI execution on Windows.
 
 #### Milestone 3: CI Workflow Generator & Cross-Platform Drivers
-* [ ] **Implement `qnx_box/core/ci_generator.py` & `qnx_box.py export-ci`:** Generate `.github/workflows/qnx-ci.yml`.
+* [ ] **Implement `qnx_box/core/ci_generator.py` & `qnx-box export-ci`:** Generate `.github/workflows/qnx-ci.yml`.
 * [ ] **Implement `qnx_box/core/compilers/linux.py`:** Native `bash` + `source qnxsdp-env.sh` driver (for Linux desktops and GitHub Actions).
 * [ ] **Implement `qnx_box/core/compilers/mac_docker.py`:** Build `qnx-sdp-800` Docker image with Linux SDP 8.0 + license, test via Docker Desktop on Windows, and verify end-to-end on your **2020 Intel Mac**.
 

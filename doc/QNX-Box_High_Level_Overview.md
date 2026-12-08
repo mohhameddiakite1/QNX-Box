@@ -8,10 +8,10 @@
 ### Core Problem Solved
 * **Platform Fragmentation:** Windows and Linux have native QNX SDP 8.0 tools (`qcc`, `mkqnximage`), whereas macOS requires a Linux Docker build container. `QNX-Box` abstracts this away behind a single declarative configuration.
 * **Manual Build-to-Target Friction:** Automates cross-compilation, `nto*-readelf` shared library (`.so`) resolution, QEMU port forwarding, SFTP artifact transfer, and remote execution.
-* **CI/CD Complexity:** Replaces 60+ lines of fragile GitHub Actions shell glue with a single command (`python qnx_box.py test --ci`) and a one-click workflow exporter.
+* **CI/CD Complexity:** Replaces 60+ lines of fragile GitHub Actions shell glue with a single command (`qnx-box test --ci`) and a one-click workflow exporter.
 
 ### How the Pieces Fit Together
-1. **Declarative Config (`qnx.yaml`):** Auto-generated via `python qnx_box.py init` for CMake, Makefile, or single-file C/C++ projects.
+1. **Declarative Config (`qnx.yaml`):** Auto-generated via `qnx-box init` for CMake, Makefile, or single-file C/C++ projects.
 2. **Cross-Platform Core Engine (`qnx_box/core/`):** Automatically selects native `qnxsdp-env` + `qcc` on Windows/Linux or a persistent Ubuntu+SDP Docker container on macOS, resolves `.so` dependencies via `nto*-readelf`, boots/reuses a headless QEMU QNX 8.0 VM, and deploys binaries over SFTP/SSH.
 3. **Native QNX Target Helper (`qnx-agent`):** A lightweight C program running inside QNX 8.0 that wraps user apps (`--exec`) to record exact hardware execution time (`ClockCycles()`) and reads `/proc` kernel process stats (`DCMD_PROC_INFO`).
 4. **Flask Web Control Studio (`studio-ui/`):** A local web dashboard wrapping the core engine with one-click **Build**, **Run**, **Test**, live terminal log streaming (SSE), QNX telemetry cards, and a **GitHub Actions YAML Exporter**.
@@ -29,7 +29,7 @@
 ### Track B: MD — Core Python Engine, Cross-Platform Drivers & Flask Server
 
 #### 1. Configuration & Toolchain Discovery (`qnx_box/core/config.py`)
-- [ ] Implement `qnx.yaml` schema loader and `python qnx_box.py init` auto-detector (`CMakeLists.txt`, `Makefile`, or `.c`/`.cpp` files).
+- [ ] Implement `qnx.yaml` schema loader and `qnx-box init` auto-detector (`CMakeLists.txt`, `Makefile`, or `.c`/`.cpp` files).
 - [ ] Implement built-in `.qnx-box/qnx800.toolchain.cmake` generator for CMake projects.
 - [ ] Implement 3-tier QNX SDP 8.0 path discovery (`qnx.yaml` -> `QNX_SDP_PATH` -> `C:\qnx800` / `~/qnx800`) and target architecture resolver (`x86_64` vs. `aarch64le`).
 

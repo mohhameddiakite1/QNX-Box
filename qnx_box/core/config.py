@@ -1,14 +1,284 @@
 """qnx.yaml loading, SDP discovery, and project initialization."""
 
+import os
+import platform
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterable
 
 import yaml
 
 
+class ConfigError(ValueError):
+    """Raised when a QNX project configuration is invalid."""
+
+
+ARCHITECTURES = {
+    "x86_64": {
+        "qcc_flag": "-Vgcc_ntox86_64",
+        "readelf": "ntox86_64-readelf",
+        "qemu": "qemu-system-x86_64",
+    },
+    "aarch64le": {
+        "qcc_flag": "-Vgcc_ntoaarch64le",
+        "readelf": "ntoaarch64-readelf",
+        "qemu": "qemu-system-aarch64",
+    },
+}
+
+
 def load_project(project_dir: str | Path = ".") -> dict[str, Any]:
-    config_path = Path(project_dir) / "qnx.yaml"
+    """Load and validate a project's qnx.yaml file."""
+    project_path = Path(project_dir)
+    config_path = project_path / "qnx.yaml"
     if not config_path.exists():
-        return {}
-    with config_path.open("r", encoding="utf-8") as stream:
-        return yaml.safe_load(stream) or {}
+        raise ConfigError(f"Missing qnx.yaml: {config_path}")
+
+    try:
+        with config_path.open("r", encoding="utf-8") as stream:
+            config = yaml.safe_load(stream) or {}
+    except yaml.YAMLError as exc:
+        raise ConfigError(f"Invalid YAML in {config_path}: {exc}") from exc
+
+    if not isinstance(config, dict):
+        raise ConfigError("qnx.yaml must contain a YAML mapping")
+
+    validate_project(config)
+    return config
+
+
+def validate_project(config: dict[str, Any]) -> dict[str, Any]:
+    """Validate required sections and supported values."""
+    for section in ("project", "target", "build", "run"):
+        if not isinstance(config.get(section), dict):
+            raise ConfigError(f"Missing or invalid '{section}' section in qnx.yaml")
+
+    project_name = config["project"].get("name")
+    if not isinstance(project_name, str) or not project_name.strip():
+        raise ConfigError("project.name must be a non-empty string")
+
+    target = config["target"]
+    arch = target.get("arch", "auto")
+    if arch not in ("auto", *ARCHITECTURES):
+        raise ConfigError(
+            f"Unsupported target arch '{arch}'; expected auto, x86_64, or aarch64le"
+        )
+
+    build = config["build"]
+    if not isinstance(build.get("cmd"), str) or not build["cmd"].strip():
+        raise ConfigError("build.cmd must be a non-empty string")
+    if not isinstance(build.get("artifact"), str) or not build["artifact"].strip():
+        raise ConfigError("build.artifact must be a non-empty string")
+
+    run = config["run"]
+    if not isinstance(run.get("cmd"), str) or not run["cmd"].strip():
+        raise ConfigError("run.cmd must be a non-empty string")
+
+    timeout = run.get("timeout_sec", 30)
+    if not isinstance(timeout, (int, float)) or timeout <= 0:
+        raise ConfigError("run.timeout_sec must be a positive number")
+
+    return config
+
+
+def resolve_architecture(config: dict[str, Any] | None = None) -> str:
+    """Resolve a target architecture from qnx.yaml or the host platform."""
+    configured = "auto"
+    if config:
+        configured = config.get("target", {}).get("arch", "auto")
+
+    if configured != "auto":
+        if configured not in ARCHITECTURES:
+            raise ConfigError(f"Unsupported target arch '{configured}'")
+        return configured
+
+    host_machine = platform.machine().lower()
+    if host_machine in ("arm64", "aarch64"):
+        if platform.system() == "Darwin":
+            return "aarch64le"
+    return "x86_64"
+
+
+def _candidate_paths(project_dir: Path, configured: str = "") -> Iterable[Path]:
+    if configured:
+        yield Path(os.path.expandvars(configured)).expanduser()
+
+    # Environment variables and standard installations follow qnx.yaml, in
+    # this order, when looking for a usable SDP 8.0 installation.
+    for variable in ("QNX_SDP_PATH", "QNX_TARGET"):
+        value = os.environ.get(variable)
+        if value:
+            yield Path(os.path.expandvars(value)).expanduser()
+
+    home = Path.home()
+    yield Path(r"C:\qnx800")
+    yield Path(r"C:\Users") / os.environ.get("USERNAME", home.name) / "qnx806"
+    yield home / "qnx806"
+    yield home / "qnx800"
+    yield Path("/opt/qnx800")
+
+
+def discover_sdp(project_dir: str | Path = ".", config: dict[str, Any] | None = None) -> Path:
+    """Find a usable QNX 8.0 SDP using project, environment, and standard paths."""
+    project_path = Path(project_dir)
+    configured = ""
+    if config:
+        configured = config.get("sdp", {}).get("path", "")
+
+    seen: set[Path] = set()
+    for candidate in _candidate_paths(project_path, configured):
+        normalized = candidate.resolve(strict=False)
+        if normalized in seen:
+            continue
+        seen.add(normalized)
+
+        if not normalized.is_dir():
+            continue
+
+        has_windows_env = (normalized / "qnxsdp-env.bat").is_file()
+        has_linux_env = (normalized / "qnxsdp-env.sh").is_file()
+        if has_windows_env or has_linux_env:
+            return normalized
+
+    raise ConfigError(
+        "Could not find QNX SDP 8.0. Set sdp.path or QNX_SDP_PATH to the SDP directory."
+    )
+
+
+def resolve_sdp(project_dir: str | Path = ".") -> Path:
+    """Load project config and discover its configured or installed SDP."""
+    project_path = Path(project_dir)
+    config_path = project_path / "qnx.yaml"
+    config = load_project(project_path) if config_path.exists() else None
+    return discover_sdp(project_path, config)
+
+
+def get_arch_tools(architecture: str) -> dict[str, str]:
+    """Return compiler, readelf, and QEMU tool names for an architecture."""
+    if architecture not in ARCHITECTURES:
+        raise ConfigError(f"Unsupported target arch '{architecture}'")
+    return dict(ARCHITECTURES[architecture])
+
+
+def detect_project_system(project_dir: str | Path) -> str:
+    """Detect a CMake, Makefile, or raw C/C++ project."""
+    project_path = Path(project_dir)
+    if (project_path / "CMakeLists.txt").is_file():
+        return "cmake"
+    if (project_path / "Makefile").is_file() or (project_path / "makefile").is_file():
+        return "makefile"
+    if list(project_path.glob("*.c")) or list(project_path.glob("*.cpp")):
+        return "single-file"
+    raise ConfigError("Could not detect a CMake, Makefile, or C/C++ project")
+
+
+def _cmake_artifact(project_dir: Path) -> str:
+    cmake_file = project_dir / "CMakeLists.txt"
+    try:
+        cmake_text = cmake_file.read_text(encoding="utf-8")
+    except OSError:
+        return project_dir.name or "app"
+
+    import re
+
+    match = re.search(r"(?im)^\s*add_executable\s*\(\s*([^\s\)]+)", cmake_text)
+    if match:
+        return match.group(1)
+
+    match = re.search(r"(?im)^\s*project\s*\(\s*([^\s\)]+)", cmake_text)
+    return match.group(1) if match else project_dir.name or "app"
+
+
+def generate_cmake_toolchain(
+    project_dir: str | Path,
+    architecture: str | None = None,
+) -> Path:
+    """Generate a QNX CMake toolchain file for x86_64 or aarch64le."""
+    project_path = Path(project_dir)
+    qnx_dir = project_path / ".qnx-box"
+    qnx_dir.mkdir(parents=True, exist_ok=True)
+    toolchain_path = qnx_dir / "qnx800.toolchain.cmake"
+
+    if architecture is None:
+        architecture = resolve_architecture({"target": {"arch": "auto"}})
+    compiler_target = "gcc_ntoaarch64le" if architecture == "aarch64le" else "gcc_ntox86_64"
+    toolchain = f"""set(CMAKE_SYSTEM_NAME QNX)
+set(CMAKE_SYSTEM_PROCESSOR {architecture})
+set(CMAKE_C_COMPILER qcc)
+set(CMAKE_CXX_COMPILER q++)
+set(CMAKE_C_COMPILER_TARGET {compiler_target})
+set(CMAKE_CXX_COMPILER_TARGET {compiler_target})
+"""
+    toolchain_path.write_text(toolchain, encoding="utf-8")
+    return toolchain_path
+
+
+def init_project(project_dir: str | Path = ".") -> dict[str, Any]:
+    """Detect a project and generate qnx.yaml plus CMake support files."""
+    project_path = Path(project_dir).resolve()
+    if not project_path.is_dir():
+        raise ConfigError(f"Project directory does not exist: {project_path}")
+
+    config_path = project_path / "qnx.yaml"
+    if config_path.exists():
+        config = load_project(project_path)
+        return {"config": config, "created": False, "project_dir": str(project_path)}
+
+    system = detect_project_system(project_path)
+    project_name = project_path.name or "qnx-app"
+
+    if system == "cmake":
+        artifact_name = _cmake_artifact(project_path)
+        build_cmd = (
+            "cmake -G \"Ninja\" -S . -B .qnx-box/build "
+            "-DCMAKE_TOOLCHAIN_FILE=.qnx-box/qnx800.toolchain.cmake "
+            "&& cmake --build .qnx-box/build"
+        )
+        artifact = f".qnx-box/build/{artifact_name}"
+    elif system == "makefile":
+        artifact_name = project_name
+        build_cmd = "make"
+        artifact = f".qnx-box/build/{artifact_name}"
+    else:
+        artifact_name = "app"
+        # qcc on Windows receives source names literally, so init generates
+        # an explicit source list rather than relying on shell glob expansion.
+        source_files = sorted(
+            path.name
+            for path in (*project_path.glob("*.c"), *project_path.glob("*.cpp"))
+        )
+        source_args = " ".join(source_files) if source_files else "main.c"
+        build_cmd = (
+            f"qcc -Vgcc_ntox86_64 {source_args} "
+            "-o .qnx-box/build/app"
+        )
+        artifact = ".qnx-box/build/app"
+
+    config: dict[str, Any] = {
+        "project": {"name": project_name},
+        "target": {
+            "arch": "auto",
+            "cpus": 2,
+            "memory": "1G",
+            "extra_qemu_args": [],
+            "image_path": "",
+        },
+        "sdp": {"path": ""},
+        "build": {"system": system, "cmd": build_cmd, "artifact": artifact},
+        "run": {
+            "cmd": f"./{artifact_name}",
+            "test_cmd": f"./{artifact_name} --test",
+            "timeout_sec": 30,
+            "max_latency_us": 0,
+        },
+    }
+
+    (project_path / ".qnx-box").mkdir(parents=True, exist_ok=True)
+    if system == "cmake":
+        generate_cmake_toolchain(project_path)
+
+    config_path.write_text(
+        yaml.safe_dump(config, sort_keys=False),
+        encoding="utf-8",
+    )
+    validate_project(config)
+    return {"config": config, "created": True, "project_dir": str(project_path)}
