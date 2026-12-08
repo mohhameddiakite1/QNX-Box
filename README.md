@@ -15,7 +15,7 @@ QNX-Box removes the manual setup friction of QNX SDP 8.0 development. Define you
 flowchart LR
     subgraph Host["Host Machine (Windows / Linux / macOS)"]
         YAML["qnx.yaml"] --> Core["qnx_box/core Engine"]
-        CLI["CLI (qnx_box.py)"] --> Core
+        CLI["CLI (qnx-box)"] --> Core
         UI["Flask Web Studio"] <--> Core
 
         Core --> Comp["Compiler Drivers<br/>(Native qcc / macOS Docker)"]
@@ -51,7 +51,8 @@ flowchart LR
 
 ```text
 qnx-box/
-├── qnx_box.py               # CLI entrypoint (init, build, run, test, export-ci, studio)
+├── setup.py                 # Classic editable-install and qnx-box console entrypoint
+├── qnx_box.py               # Direct Python entrypoint (init, build, run, test, export-ci, studio)
 ├── qnx_box/                 # Core orchestration engine, compiler drivers & Flask API
 ├── studio-ui/               # Web Control Studio frontend (HTML/CSS/JS)
 ├── target-agent/            # Native QNX 8.0 C telemetry companion (ClockCycles & /proc)
@@ -69,18 +70,22 @@ qnx-box/
 * **QNX SDP 8.0** & **QEMU** *(required for target compilation and VM execution)*
 
 ### 1. Install Dependencies
-Create and activate a virtual environment (`venv` or Conda), then install the Python requirements:
+Create and activate a Conda environment (`qnx-box-env`) or another Python 3.11+ environment, then install QNX-Box in editable mode:
 
 ```bash
+conda activate qnx-box-env
 python -m pip install -r requirements.txt
-python qnx_box.py --help
+python -m pip install -e .
+qnx-box --help
 ```
+
+Editable installation makes the `qnx-box` command available globally inside `qnx-box-env`, including from project directories outside the repository.
 
 ### 2. Launch the Web Control Studio
 Start the local Flask server from the repository root:
 
 ```bash
-python qnx_box.py studio
+qnx-box studio
 ```
 
 Open **<http://127.0.0.1:5050>** in your browser to view the Control Studio dashboard. You can also verify the API health endpoint directly:
@@ -113,10 +118,10 @@ run:
 ```
 
 ```bash
-python qnx_box.py init        # Auto-detect CMake/Makefile/C and generate qnx.yaml
-python qnx_box.py build       # Cross-compile with qcc and bundle .so libraries
-python qnx_box.py run         # Deploy to QNX 8.0 QEMU and stream output + telemetry
-python qnx_box.py test --ci   # Run automated tests in headless QEMU and return exit code
+qnx-box init        # Auto-detect CMake/Makefile/C and generate qnx.yaml
+qnx-box build       # Cross-compile with qcc and bundle .so libraries
+qnx-box run         # Deploy to QNX 8.0 QEMU and stream output + telemetry
+qnx-box test --ci   # Run automated tests in headless QEMU and return exit code
 ```
 
 ---
