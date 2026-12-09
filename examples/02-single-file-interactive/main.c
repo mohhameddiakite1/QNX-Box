@@ -13,9 +13,13 @@
  *               non-interactive CI path: "qnx-box run" deploys over SSH
  *               without stdin, so the interactive loop would block on
  *               fgets(); CI verification goes through "qnx-box test".
+ *
+ * Libc only ON PURPOSE: the generated single-file build links no libm,
+ * and QNX's libc does not provide fmod()/fabs() (link error verified on
+ * QNX 8.0, 2026-12-09). The modulo and the absolute value below are
+ * therefore computed by hand.
  */
 #include <ctype.h>
-#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -101,7 +105,8 @@ static eval_status eval_line(const char *line, double *result,
             snprintf(err, err_len, "modulo by zero");
             return EVAL_ERROR;
         }
-        *result = fmod(lhs, rhs);
+        /* fmod() without libm: truncate the quotient toward zero. */
+        *result = lhs - rhs * (double)(long long)(lhs / rhs);
         break;
     }
     return EVAL_OK;
@@ -144,7 +149,11 @@ static int run_tests(void)
         eval_status got = eval_line(cases[i].input, &value, err, sizeof(err));
         int ok = (got == cases[i].want_status);
         if (ok && got == EVAL_OK) {
-            ok = fabs(value - cases[i].want_value) < 1e-9;
+            double diff = value - cases[i].want_value;
+            if (diff < 0.0) {
+                diff = -diff;
+            }
+            ok = diff < 1e-9;
         }
         printf("  [%s] \"%s\"\n", ok ? "PASS" : "FAIL", cases[i].input);
         if (!ok) {

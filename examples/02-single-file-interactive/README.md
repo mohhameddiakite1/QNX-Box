@@ -16,3 +16,7 @@ so the interactive loop would wait on `fgets()` until `run.timeout_sec`
 expires. That is expected for this example; automated verification goes
 through `qnx-box test`, whose `--test` mode feeds a fixed case table to
 the same evaluator as the interactive loop.
+
+The code deliberately uses **libc only**: the generated single-file
+build does not link libm, and on QNX `fmod()`/`fabs()` are not in libc
+(verified link error on QNX 8.0). Both are computed by hand in `main.c`.
