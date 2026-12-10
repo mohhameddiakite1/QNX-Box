@@ -6,14 +6,18 @@
  *       Run <binary> under the cycle counter: record ClockCycles()
  *       before and after, capture the exit status via waitpid(), and
  *       write telemetry.json (execution time in microseconds, exit
- *       code, command line, child pid, /proc process snapshot) into
- *       the current directory, where the QNX-Box core retrieves it.
+ *       code, command line, child pid, /proc process snapshot) next
+ *       to the agent binary itself -- the directory the deployer
+ *       uploads it to, where the QNX-Box core retrieves it from --
+ *       plus a second copy at /tmp/qnx-box/telemetry.json.
  *       The agent exits with the wrapped program's exit code and the
  *       program's stdout/stderr flow through untouched.
  *   qnx-agent --stats
  *       Print a JSON process snapshot ({"processes":[...]}) to stdout
- *       by scanning /proc and querying each process through
- *       devctl(DCMD_PROC_INFO) on its /proc/<pid>/as node.
+ *       by scanning /proc and querying each process through devctl()
+ *       on its /proc/<pid>/ctl node, following the QNX cookbook
+ *       pattern (DCMD_PROC_INFO, DCMD_PROC_MAPDEBUG_BASE,
+ *       DCMD_PROC_TIDSTATUS).
  *
  * The QNX-specific calls (ClockCycles, SYSPAGE_ENTRY, devctl and the
  * procfs structures) are isolated in the small helpers below; the
@@ -25,6 +29,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
+#include <limits.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -32,6 +37,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 
@@ -46,6 +52,7 @@
 #define QNX_AGENT_PROC_ROOT "/proc"
 #endif
 
+#define QNX_AGENT_VERSION "1.0.0"
 #define TELEMETRY_FILE "telemetry.json"
 
 /* ------------------------------------------------------------------ */
@@ -84,17 +91,28 @@ typedef struct {
     int priority; /* scheduling priority of thread 1, -1 when unknown */
 } proc_entry_t;
 
-/* Query one process through its /proc/<pid>/as node. Returns 0 on
- * success, -1 when the process vanished or cannot be queried. */
+/* Query one process through its /proc/<pid>/ctl node, following the
+ * QNX cookbook pattern verbatim: DCMD_PROC_INFO gives the thread
+ * count, DCMD_PROC_MAPDEBUG_BASE gives the executable path, and
+ * DCMD_PROC_TIDSTATUS (thread 1) gives the scheduling priority.
+ * (DCMD_PROC_INFO does NOT return a process name, and the devctl
+ * commands are issued on the ctl node, not the as node.)
+ * Returns 0 on success, -1 when the process vanished or cannot be
+ * queried. */
 static int proc_info_for(pid_t pid, proc_entry_t *entry)
 {
     char path[64];
     procfs_info info;
     procfs_status status;
+    struct {
+        procfs_debuginfo info;
+        char buff[PATH_MAX];
+    } name;
+    const char *base;
     size_t name_len;
     int fd;
 
-    snprintf(path, sizeof path, "%s/%d/as", QNX_AGENT_PROC_ROOT, (int)pid);
+    snprintf(path, sizeof path, "%s/%d/ctl", QNX_AGENT_PROC_ROOT, (int)pid);
     fd = open(path, O_RDONLY);
     if (fd < 0) {
         return -1;
@@ -104,18 +122,28 @@ static int proc_info_for(pid_t pid, proc_entry_t *entry)
         close(fd);
         return -1;
     }
+    memset(&name, 0, sizeof name);
+    if (devctl(fd, DCMD_PROC_MAPDEBUG_BASE, &name, sizeof name, NULL) != 0) {
+        if (pid == 1) {
+            strcpy(name.info.path, "(procnto)");
+        } else {
+            strcpy(name.info.path, "(n/a)");
+        }
+    }
     entry->pid = pid;
-    name_len = strnlen(info.name, sizeof info.name);
+    base = strrchr(name.info.path, '/');
+    base = (base != NULL) ? base + 1 : name.info.path;
+    name_len = strlen(base);
     if (name_len >= sizeof entry->name) {
         name_len = sizeof entry->name - 1;
     }
-    memcpy(entry->name, info.name, name_len);
+    memcpy(entry->name, base, name_len);
     entry->name[name_len] = '\0';
     entry->threads = (int)info.num_threads;
     entry->priority = -1;
     memset(&status, 0, sizeof status);
     status.tid = 1;
-    if (devctl(fd, DCMD_PROC_STATUS, &status, sizeof status, NULL) == 0) {
+    if (devctl(fd, DCMD_PROC_TIDSTATUS, &status, sizeof status, NULL) == 0) {
         entry->priority = (int)status.priority;
     }
     close(fd);
@@ -257,7 +285,7 @@ static int run_stats(void)
                 QNX_AGENT_PROC_ROOT, strerror(errno));
         return 2;
     }
-    fputc('{', stdout);
+    fprintf(stdout, "{\"process_count\":%zu,", count);
     json_write_processes(stdout, list, count);
     fputs("}\n", stdout);
     free(list);
@@ -296,7 +324,63 @@ static char *join_command(char *const args[])
     return buf;
 }
 
-static int run_exec(char *const target_argv[])
+/* Write one telemetry.json document. Telemetry is best-effort: a
+ * write failure is reported on stderr and never masks the wrapped
+ * program's exit code. Returns 0 on success, -1 on failure. */
+static int write_telemetry_json(FILE *f, const char *command,
+                                const char *target, uint64_t exec_time_us,
+                                int exit_code, int signal_no, uint64_t cps,
+                                pid_t child,
+                                const proc_entry_t *list, size_t count,
+                                int have_procs)
+{
+    fprintf(f, "{\"exec_time_us\":%" PRIu64
+               ",\"exit_code\":%d",
+            exec_time_us, exit_code);
+    if (signal_no > 0)
+        fprintf(f, ",\"signal\":%d", signal_no);
+    fputs(",\"command\":", f);
+    json_write_string(f, (command != NULL) ? command : target);
+    fprintf(f, ",\"pid\":%d"
+               ",\"cycles_per_sec\":%" PRIu64
+               ",\"timestamp\":%lld",
+            (int)child, cps, (long long)time(NULL));
+    if (have_procs) {
+        fprintf(f, ",\"process_count\":%zu,", count);
+        json_write_processes(f, list, count);
+    }
+    fputs("}\n", f);
+    if (fclose(f) != 0) {
+        return -1;
+    }
+    return 0;
+}
+
+static int write_telemetry_copy(const char *path, const char *command,
+                                const char *target, uint64_t exec_time_us,
+                                int exit_code, int signal_no, uint64_t cps,
+                                pid_t child,
+                                const proc_entry_t *list, size_t count,
+                                int have_procs)
+{
+    FILE *f = fopen(path, "w");
+
+    if (f == NULL) {
+        fprintf(stderr, "qnx-agent: cannot write %s: %s\n",
+                path, strerror(errno));
+        return -1;
+    }
+    if (write_telemetry_json(f, command, target, exec_time_us, exit_code,
+                             signal_no, cps, child, list, count,
+                             have_procs) != 0) {
+        fprintf(stderr, "qnx-agent: cannot finish %s: %s\n",
+                path, strerror(errno));
+        return -1;
+    }
+    return 0;
+}
+
+static int run_exec(const char *agent_argv0, char *const target_argv[])
 {
     const char *target = target_argv[0];
     uint64_t cps = cycles_per_second();
@@ -305,8 +389,8 @@ static int run_exec(char *const target_argv[])
     pid_t child;
     int status = 0;
     int exit_code;
+    int signal_no = 0;
     char *command;
-    FILE *f;
 
     start = cycles_now();
     child = fork();
@@ -332,37 +416,61 @@ static int run_exec(char *const target_argv[])
     if (WIFEXITED(status)) {
         exit_code = WEXITSTATUS(status);
     } else if (WIFSIGNALED(status)) {
-        exit_code = 128 + WTERMSIG(status);
+        signal_no = WTERMSIG(status);
+        exit_code = 128 + signal_no;
     } else {
         exit_code = 255;
     }
 
     command = join_command(target_argv);
-    f = fopen(TELEMETRY_FILE, "w");
-    if (f == NULL) {
-        /* Telemetry is best-effort: never mask the wrapped exit code. */
-        fprintf(stderr, "qnx-agent: cannot write %s: %s\n",
-                TELEMETRY_FILE, strerror(errno));
-    } else {
+    {
         proc_entry_t *list = NULL;
         size_t count = 0;
         int have_procs = (collect_processes(&list, &count) == 0);
+        uint64_t exec_time_us = cycles_to_us(end - start, cps);
+        int written = 0;
+        char primary[PATH_MAX];
+        const char *slash = strrchr(agent_argv0, '/');
 
-        fprintf(f, "{\"exec_time_us\":%" PRIu64
-                   ",\"exit_code\":%d"
-                   ",\"command\":",
-                cycles_to_us(end - start, cps), exit_code);
-        json_write_string(f, (command != NULL) ? command : target);
-        fprintf(f, ",\"pid\":%d"
-                   ",\"cycles_per_sec\":%" PRIu64
-                   ",\"timestamp\":%lld",
-                (int)child, cps, (long long)time(NULL));
-        if (have_procs) {
-            fprintf(f, ",\"process_count\":%zu,", count);
-            json_write_processes(f, list, count);
+        /* Primary copy: next to the agent binary itself, i.e. the
+         * directory the deployer uploads it to ({remote_dir} on the
+         * target), which is exactly where the core retrieves
+         * telemetry.json from. The SSH session's working directory
+         * is NOT that directory, so a current-directory copy alone
+         * would be missed by the core. */
+        if (slash != NULL) {
+            size_t len = (size_t)(slash - agent_argv0);
+            if (len >= sizeof primary) {
+                len = sizeof primary - 1;
+            }
+            memcpy(primary, agent_argv0, len);
+            primary[len] = '\0';
+            strncat(primary, "/" TELEMETRY_FILE,
+                    sizeof primary - strlen(primary) - 1);
+            written += (write_telemetry_copy(primary, command, target,
+                                             exec_time_us, exit_code,
+                                             signal_no, cps,
+                                             child, list, count,
+                                             have_procs) == 0);
+        } else {
+            written += (write_telemetry_copy(TELEMETRY_FILE, command, target,
+                                             exec_time_us, exit_code,
+                                             signal_no, cps,
+                                             child, list, count,
+                                             have_procs) == 0);
         }
-        fputs("}\n", f);
-        fclose(f);
+        /* Secondary copy: the design-doc path. */
+        mkdir("/tmp/qnx-box", 0755);
+        written += (write_telemetry_copy("/tmp/qnx-box/" TELEMETRY_FILE,
+                                         command, target, exec_time_us,
+                                         exit_code, signal_no, cps, child,
+                                         list, count,
+                                         have_procs) == 0);
+        if (written == 0) {
+            fprintf(stderr, "qnx-agent: warning: telemetry.json could not "
+                            "be written anywhere; the wrapped program still "
+                            "ran normally\n");
+        }
         free(list);
     }
     free(command);
@@ -378,9 +486,20 @@ int main(int argc, char **argv)
     }
 
     if (argc >= 3 && strcmp(argv[1], "--exec") == 0) {
-        return run_exec(&argv[2]);
+        return run_exec(argv[0], &argv[2]);
     }
 
+    if (argc >= 2 &&
+        (strcmp(argv[1], "--help") == 0 || strcmp(argv[1], "-h") == 0)) {
+        printf("qnx-agent %s -- QNX-Box telemetry companion\n",
+               QNX_AGENT_VERSION);
+        fprintf(stdout, "usage: qnx-agent --exec <binary> [args...] | --stats\n");
+        return 0;
+    }
+    if (argc >= 2 && strcmp(argv[1], "--version") == 0) {
+        printf("qnx-agent %s\n", QNX_AGENT_VERSION);
+        return 0;
+    }
     fprintf(stderr, "usage: qnx-agent --exec <binary> [args...] | --stats\n");
     return 2;
 }
