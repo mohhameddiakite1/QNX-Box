@@ -99,6 +99,12 @@ typedef struct {
  * commands are issued on the ctl node, not the as node.)
  * Returns 0 on success, -1 when the process vanished or cannot be
  * queried. */
+/* Number of /proc/<pid> opens refused with EPERM/EACCES during the
+ * last scan. Some images lock the per-process files down entirely
+ * (procnto /proc umask); the outputs say so instead of looking like
+ * an empty system. */
+static int proc_open_denied;
+
 static int proc_info_for(pid_t pid, proc_entry_t *entry)
 {
     char path[64];
@@ -115,6 +121,9 @@ static int proc_info_for(pid_t pid, proc_entry_t *entry)
     snprintf(path, sizeof path, "%s/%d/ctl", QNX_AGENT_PROC_ROOT, (int)pid);
     fd = open(path, O_RDWR);
     if (fd < 0) {
+        if (errno == EPERM || errno == EACCES) {
+            proc_open_denied++;
+        }
         return -1;
     }
     memset(&info, 0, sizeof info);
@@ -287,6 +296,16 @@ static int run_stats(void)
     }
     fprintf(stdout, "{\"process_count\":%zu,", count);
     json_write_processes(stdout, list, count);
+    if (count == 0 && proc_open_denied > 0) {
+        fputs(",\"proc_access\":\"denied\"", stdout);
+        fprintf(stderr,
+                "qnx-agent: %d process entries exist but could not be "
+                "opened (EPERM). This image locks the /proc/<pid> files "
+                "for this user (procnto /proc umask); even pidin lists "
+                "nothing as this user. Run as root or relax the image "
+                "policy for full stats.\n",
+                proc_open_denied);
+    }
     fputs("}\n", stdout);
     free(list);
     return 0;
@@ -348,6 +367,9 @@ static int write_telemetry_json(FILE *f, const char *command,
     if (have_procs) {
         fprintf(f, ",\"process_count\":%zu,", count);
         json_write_processes(f, list, count);
+        if (count == 0 && proc_open_denied > 0) {
+            fputs(",\"proc_access\":\"denied\"", f);
+        }
     }
     fputs("}\n", f);
     if (fclose(f) != 0) {
