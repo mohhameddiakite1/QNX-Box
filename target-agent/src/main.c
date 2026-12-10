@@ -478,11 +478,86 @@ static int run_exec(const char *agent_argv0, char *const target_argv[])
 }
 
 /* ------------------------------------------------------------------ */
+/* --probe: diagnostic for the /proc scan. For the agent's own pid and */
+/* for pid 1, try each candidate route (ctl O_RDONLY, ctl O_RDWR, as   */
+/* O_RDONLY) and print the errno of every open() and devctl() so the  */
+/* failing call is identified instead of guessed.                     */
+/* ------------------------------------------------------------------ */
+
+static void probe_try(pid_t pid, const char *leaf, int mode,
+                      const char *mode_name)
+{
+    char path[64];
+    procfs_info info;
+    struct {
+        procfs_debuginfo info;
+        char buff[PATH_MAX];
+    } name;
+    int fd;
+    int rc;
+
+    snprintf(path, sizeof path, "%s/%d/%s", QNX_AGENT_PROC_ROOT,
+             (int)pid, leaf);
+    errno = 0;
+    fd = open(path, mode);
+    if (fd < 0) {
+        printf("probe: open %s %s -> FAIL errno=%d (%s)\n", path,
+               mode_name, errno, strerror(errno));
+        return;
+    }
+    printf("probe: open %s %s -> OK\n", path, mode_name);
+    memset(&info, 0, sizeof info);
+    rc = devctl(fd, DCMD_PROC_INFO, &info, sizeof info, NULL);
+    printf("probe:   DCMD_PROC_INFO -> rc=%d (%s) num_threads=%d\n", rc,
+           strerror(rc), (rc == 0) ? (int)info.num_threads : -1);
+    memset(&name, 0, sizeof name);
+    rc = devctl(fd, DCMD_PROC_MAPDEBUG_BASE, &name, sizeof name, NULL);
+    printf("probe:   DCMD_PROC_MAPDEBUG_BASE -> rc=%d (%s) path=%s\n",
+           rc, strerror(rc), (rc == 0) ? name.info.path : "(none)");
+    close(fd);
+}
+
+static int run_probe(void)
+{
+    DIR *dir;
+    struct dirent *de;
+    int numeric = 0;
+
+    dir = opendir(QNX_AGENT_PROC_ROOT);
+    if (dir == NULL) {
+        printf("probe: opendir %s -> FAIL errno=%d (%s)\n",
+               QNX_AGENT_PROC_ROOT, errno, strerror(errno));
+        return 1;
+    }
+    while ((de = readdir(dir)) != NULL) {
+        if (isdigit((unsigned char)de->d_name[0])) {
+            numeric++;
+        }
+    }
+    closedir(dir);
+    printf("probe: readdir %s -> %d numeric entries\n",
+           QNX_AGENT_PROC_ROOT, numeric);
+    printf("probe: own pid=%d uid=%d euid=%d\n", (int)getpid(),
+           (int)getuid(), (int)geteuid());
+    probe_try(getpid(), "ctl", O_RDONLY, "O_RDONLY");
+    probe_try(getpid(), "ctl", O_RDWR, "O_RDWR");
+    probe_try(getpid(), "as", O_RDONLY, "O_RDONLY");
+    probe_try(1, "ctl", O_RDONLY, "O_RDONLY");
+    probe_try(1, "ctl", O_RDWR, "O_RDWR");
+    probe_try(1, "as", O_RDONLY, "O_RDONLY");
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
 
 int main(int argc, char **argv)
 {
     if (argc >= 2 && strcmp(argv[1], "--stats") == 0) {
         return run_stats();
+    }
+
+    if (argc >= 2 && strcmp(argv[1], "--probe") == 0) {
+        return run_probe();
     }
 
     if (argc >= 3 && strcmp(argv[1], "--exec") == 0) {
