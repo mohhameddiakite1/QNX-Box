@@ -134,9 +134,10 @@ qnx-box --help
 Editable installation makes the `qnx-box` command available globally inside `qnx-box-env`, including from project directories outside the repository.
 
 ### 2. Launch the Web Control Studio
-Start the local Flask server from the repository root:
+Start the local Flask server from your project folder. The Studio controls the project in the current directory: every path (the `qnx.yaml` it loads, the `.qnx-box/build` output, the CI export) is relative to where `qnx-box studio` is launched, so run it from the project you want to work on:
 
 ```bash
+cd path/to/your-project
 qnx-box studio
 ```
 
