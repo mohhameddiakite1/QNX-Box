@@ -113,7 +113,7 @@ static int proc_info_for(pid_t pid, proc_entry_t *entry)
     int fd;
 
     snprintf(path, sizeof path, "%s/%d/ctl", QNX_AGENT_PROC_ROOT, (int)pid);
-    fd = open(path, O_RDONLY);
+    fd = open(path, O_RDWR);
     if (fd < 0) {
         return -1;
     }
