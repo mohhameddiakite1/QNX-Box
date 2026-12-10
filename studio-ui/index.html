@@ -7,19 +7,58 @@
     <link rel="stylesheet" href="/studio/styles.css">
   </head>
   <body>
-    <main>
-      <h1>QNX-Box Control Studio</h1>
-      <section id="status">Loading status...</section>
-      <div class="actions">
-        <button data-action="/api/init">Init</button>
-        <button data-action="/api/build">Build</button>
-        <button data-action="/api/run" data-mode="run">Run</button>
-        <button data-action="/api/run" data-mode="test">Test</button>
-        <button id="export-ci">Export CI</button>
+    <div class="app">
+      <header class="topbar">
+        <div class="brand">
+          <div class="logo" aria-hidden="true">QB</div>
+          <div class="brand-text">
+            <h1>QNX-Box Control Studio</h1>
+            <p class="tagline">Build, deploy and test console for QNX 8.0 targets</p>
+          </div>
+        </div>
+        <section id="status" class="status-pills" aria-live="polite">Loading status...</section>
+      </header>
+
+      <section class="panel actions-panel">
+        <div class="panel-head">
+          <h2>Actions</h2>
+          <span class="panel-hint">Jobs run one at a time against the project in the launch directory.</span>
+        </div>
+        <div class="actions">
+          <button type="button" data-action="/api/init" title="Create a qnx.yaml project file if one is missing">Init</button>
+          <button type="button" class="btn-strong" data-action="/api/build" title="Cross-compile the project and bundle its libraries">Build</button>
+          <button type="button" class="btn-primary" data-action="/api/run" data-mode="run" title="Deploy to the QEMU target and run">Run</button>
+          <button type="button" data-action="/api/run" data-mode="test" title="Run the project test command on the target">Test</button>
+          <button type="button" id="export-ci" title="Generate the GitHub Actions workflow for this project">Export CI</button>
+        </div>
+      </section>
+
+      <div class="grid">
+        <section class="panel console-panel">
+          <div class="panel-head">
+            <h2>Console</h2>
+            <span class="stream-state"><span id="stream-dot" class="dot dot-idle" aria-hidden="true"></span>Live log</span>
+            <button type="button" id="clear-console" class="btn-small">Clear</button>
+          </div>
+          <pre id="terminal" aria-live="polite"></pre>
+        </section>
+
+        <section class="panel telemetry-panel">
+          <div class="panel-head">
+            <h2>Target telemetry</h2>
+          </div>
+          <pre id="telemetry"></pre>
+        </section>
       </div>
-      <pre id="terminal" aria-live="polite"></pre>
-      <section id="telemetry"></section>
-    </main>
+
+      <footer class="footer">
+        <span>QNX-Box Control Studio</span>
+        <span class="footer-sep">·</span>
+        <span>Local console, project taken from the launch directory</span>
+        <span class="footer-sep">·</span>
+        <span>Target: QNX 8.0 on QEMU</span>
+      </footer>
+    </div>
     <script src="/studio/app.js"></script>
   </body>
 </html>
