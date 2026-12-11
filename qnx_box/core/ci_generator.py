@@ -68,7 +68,11 @@ jobs:
         with:
           python-version: "3.11"
 
+      - name: Show working directory
+        run: pwd
+
       - name: Install QNX-Box
+        working-directory: ${{{{ github.workspace }}}}
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt

@@ -37,6 +37,11 @@ run:
 
         self.assertIn("name: ci-test CI", workflow)
         self.assertIn("actions/checkout@v4", workflow)
+        self.assertIn(
+            "      - name: Install QNX-Box\n"
+            "        working-directory: ${{ github.workspace }}\n",
+            workflow,
+        )
         self.assertIn("python -m pip install -e .", workflow)
         self.assertIn("qnx-box test --ci", workflow)
         self.assertIn("QNX_BOX_TEST_CMD", workflow)
