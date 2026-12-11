@@ -174,40 +174,44 @@ qnx-box init        # Auto-detect CMake/Makefile/C and generate qnx.yaml
 qnx-box build       # Cross-compile with qcc and bundle .so libraries
 qnx-box run         # Deploy to QNX 8.0 QEMU and stream output + telemetry
 qnx-box test        # Run tests in headless QEMU, then always stop the VM
+qnx-box export-ci   # Export CI workflow into qnx-ci.yml
 ```
 
 ---
 
 ## GitHub Actions CI
 
-The repository workflow in `.github/workflows/qnx-ci.yml` runs Python unit tests
-on GitHub-hosted Ubuntu runners for pushes and pull requests. Its QNX end-to-end
-job runs only on pushes or manual dispatch and requires a self-hosted runner
-with QNX SDP 8.0, a valid license, Python 3.11+, and QEMU installed. Fork pull
-requests do not run on the self-hosted runner.
+The repository workflow separates fast Python checks from QNX testing:
 
-To register a per-user runner, open **Settings → Actions → Runners → New
-self-hosted runner** in the repository and follow GitHub's setup instructions.
-When configuring the runner, add your GitHub username as an additional label
-(for example, `./config.sh --url <repository-url> --token <registration-token>
---labels <github-username>` on Linux). The runner must have the QNX environment
-available to the service account, including `QNX_BASE`, `QNX_SDP_PATH`, or
-`QNX_TARGET`, and the QEMU executable on `PATH`. Keep registration tokens
-private and install the runner as a service if it should be available when
-you are logged out.
+- **QNX/QEMU test:** self-hosted runner, on pushes and manual runs only.
 
-`qnx-box export-ci` generates a workflow for a user's QNX project with only
-the QNX QEMU test job. It runs on `[self-hosted, "${{ github.actor }}"]` for
-pushes or manual dispatch, with a five-minute job timeout. A teammate needs an
-online runner carrying their username label; jobs may otherwise wait in the
-queue. To share one runner, change `runs-on` in the generated file to
-`[self-hosted]` and ensure that runner is restricted to the repository.
+### Generate a workflow for your QNX project
 
-The actor label is for runner routing, not authorization. Self-hosted runners
-execute repository code with the runner account's permissions, so use a
-dedicated, least-privilege machine, restrict its runner group to the intended
-repository, avoid storing unrelated credentials there, and protect branches
-that can trigger pushes. 
+From the project directory containing `qnx.yaml`, run:
+
+```bash
+qnx-box export-ci
+```
+
+This creates `.github/workflows/qnx-ci.yml`. The generated workflow runs
+`qnx-box test` on a self-hosted runner labeled with the triggering GitHub
+username. It has a five-minute job timeout; a matching runner must be online
+for the job to start.
+
+### Set up a runner
+
+1. In your repository, open **Settings → Actions → Runners → New self-hosted runner**.
+2. Follow GitHub's setup instructions and add your GitHub username as a runner label.
+3. Ensure the runner service can access QNX SDP 8.0 and its license, QEMU on `PATH`,
+   and the QNX environment (`QNX_BASE`, `QNX_SDP_PATH`, or `QNX_TARGET`).
+
+To share one runner, change `runs-on` in the generated workflow to
+`[self-hosted]`. Restrict that runner to the intended repository.
+
+**Security:** Self-hosted jobs execute repository code on your machine. The
+username label routes jobs; it is not an access control. Protect branches that
+can trigger pushes, use a dedicated least-privilege runner, and keep unrelated
+credentials off it. QNX jobs do not run on pull requests.
 
 ---
 
