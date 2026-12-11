@@ -8,7 +8,7 @@ syspage `cycles_per_sec`, producing per-period jitter in microseconds.
 qnx-box init
 qnx-box build       # artifact .qnx-box/build/realtime-timer
 qnx-box run         # 300 periods, prints avg/worst jitter
-qnx-box test --ci   # 200 periods, exits 0 only if worst jitter <= 100 ms (emulation budget)
+qnx-box test        # 200 periods; exits 0 only within jitter budget, then stops QEMU
 ```
 
 The 100 ms budget is an **emulation budget**, not a real-time claim.

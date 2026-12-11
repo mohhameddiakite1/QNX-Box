@@ -1,16 +1,16 @@
-name: 01-hello-qnx CI
+name: QNX-Box CI
 
 on:
   push:
   pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
-  build-and-test:
+  python-tests:
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: examples/01-hello-qnx
-
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -20,8 +20,31 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Show working directory
-        run: pwd
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+          python -m pip install -e .
+
+      - name: Run Python unit tests
+        run: python -m unittest discover -s tests
+
+  qnx-qemu-test:
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    # For one shared runner, change runs-on to: [self-hosted]
+    runs-on: [self-hosted, "${{ github.actor }}"]
+    timeout-minutes: 5
+    defaults:
+      run:
+        working-directory: examples/01-hello-qnx
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
 
       - name: Install QNX-Box
         working-directory: ${{ github.workspace }}
@@ -30,11 +53,5 @@ jobs:
           python -m pip install -r requirements.txt
           python -m pip install -e .
 
-      - name: Generate QNX toolchain
-        run: qnx-box init
-
       - name: Run QNX tests
-        env:
-          QNX_BOX_TEST_CMD: "./hello-qnx --test"
-        run: qnx-box test --ci
-
+        run: qnx-box test

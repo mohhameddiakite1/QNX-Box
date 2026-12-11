@@ -108,10 +108,12 @@ def _execute_project(
     except (BuildError, ConfigError, QemuError, DeployError, RunError) as exc:
         raise RunError(str(exc)) from exc
     finally:
-        if deployer is not None:
-            deployer.close()
-        if ci and vm_state is not None:
-            manager.stop_vm()
+        try:
+            if deployer is not None:
+                deployer.close()
+        finally:
+            if (ci or command_key == "test_cmd") and vm_state is not None:
+                manager.stop_vm()
 
 
 def run_project(project_dir: str | Path = ".", ci: bool = False) -> dict[str, Any]:
@@ -120,5 +122,9 @@ def run_project(project_dir: str | Path = ".", ci: bool = False) -> dict[str, An
 
 
 def test_project(project_dir: str | Path = ".", ci: bool = False) -> dict[str, Any]:
-    """Build, deploy, and execute qnx.yaml run.test_cmd."""
-    return _execute_project(project_dir, ci, "test_cmd")
+    """Run qnx.yaml run.test_cmd and always stop QEMU.
+
+    The ci argument is retained as a compatibility alias; test runs always
+    clean up QEMU regardless of its value.
+    """
+    return _execute_project(project_dir, True, "test_cmd")

@@ -35,7 +35,7 @@
 
 #### 2. Cross-Platform Compiler Drivers (`qnx_box/core/compilers/`)
 - [ ] Build `WindowsCompiler` (`cmd.exe` + `qnxsdp-env.bat` + `qcc`).
-- [ ] Build `LinuxCompiler` (`bash` + `source qnxsdp-env.sh` + `qcc`) for Linux desktops and GitHub Actions.
+- [ ] Build `LinuxCompiler` (`bash` + `source qnxsdp-env.sh` + `qcc`) for Linux desktops and provisioned self-hosted GitHub Actions runners.
 - [ ] Export Linux QNX SDP 8.0 + `~/.qnx` license into a `qnx-sdp-800` Docker image and build `MacDockerCompiler` (verify via Docker Desktop on Windows, then test on 2020 Intel Mac).
 
 #### 3. ELF Shared Library Bundler (`qnx_box/core/bundler.py`)
@@ -44,11 +44,11 @@
 
 #### 4. QEMU VM Manager & SSH/SFTP Deployer (`qemu_manager.py` & `deployer.py`)
 - [ ] Implement hybrid image loader (use `target.image_path` if set, otherwise build & cache via `mkqnximage --type=qemu`).
-- [ ] Implement ephemeral TCP port allocator + warm VM tracking in `~/.qnx-box/state.json` (plus `--ci` teardown mode).
+- [ ] Implement ephemeral TCP port allocator + warm VM tracking in `~/.qnx-box/state.json`; `qnx-box test` always tears down its VM.
 - [ ] Implement `paramiko` SFTP upload (`binary`, `lib/*.so`, `qnx-agent` -> `/tmp/qnx-box/`), remote execution via `qnx-agent --exec`, live `stdout`/`stderr` streaming, and `/tmp/qnx-box/telemetry.json` retrieval.
 
 #### 5. CLI Entrypoint, CI Generator & Flask API (`qnx_box.py`, `ci_generator.py`, `server.py`)
-- [ ] Implement CLI commands: `init`, `build`, `run`, `test [--ci]`, `export-ci`, and `studio`.
+- [ ] Implement CLI commands: `init`, `build`, `run`, `test`, `export-ci`, and `studio`.
 - [ ] Implement `.github/workflows/qnx-ci.yml` template generator.
 - [ ] Build Flask server (`server.py`) exposing `/api/status`, `/api/project`, `/api/build`, `/api/run`, `/api/stats`, `/api/export-ci`, and `/api/logs/stream` (SSE).
 

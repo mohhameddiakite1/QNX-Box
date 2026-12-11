@@ -7,7 +7,7 @@ generates `qcc -Vgcc_ntox86_64 main.c -o .qnx-box/build/app`.
 ```sh
 qnx-box init
 qnx-box build
-qnx-box test --ci   # non-interactive verification, exit code 0
+qnx-box test        # non-interactive verification, then stops QEMU
 ```
 
 Interactive use needs a real terminal on the target (type `2 + 3`,

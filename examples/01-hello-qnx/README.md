@@ -10,7 +10,7 @@ examples add their own complexity.
 qnx-box init        # detects CMake, generates qnx.yaml
 qnx-box build       # cross-compiles to .qnx-box/build/hello-qnx
 qnx-box run         # prints sysname/nodename/release/version/machine
-qnx-box test --ci   # runs "./hello-qnx --test" headless, exit code 0
+qnx-box test        # runs "./hello-qnx --test" headless, then stops QEMU
 ```
 
 `--test` mode validates the uname fields (and, on the real target, that

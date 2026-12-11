@@ -9,7 +9,7 @@ the client verifies every reply (sequence, echoed checksum, exact sum).
 qnx-box init        # detects Makefile, generates qnx.yaml
 qnx-box build       # runs `make`, artifact .qnx-box/build/03-makefile-ipc
 qnx-box run         # 5 demonstration round-trips
-qnx-box test --ci   # 64 round-trips, exits 0 only if all are bit-exact
+qnx-box test        # 64 round-trips, exits 0 only if bit-exact; stops QEMU
 ```
 
 Contract note: for Makefile projects QNX-Box expects the artifact at

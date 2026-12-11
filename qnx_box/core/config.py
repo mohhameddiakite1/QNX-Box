@@ -104,10 +104,13 @@ def _candidate_paths(project_dir: Path, configured: str = "") -> Iterable[Path]:
 
     # Environment variables and standard installations follow qnx.yaml, in
     # this order, when looking for a usable SDP 8.0 installation.
-    for variable in ("QNX_SDP_PATH", "QNX_TARGET"):
+    for variable in ("QNX_SDP_PATH", "QNX_BASE", "QNX_TARGET"):
         value = os.environ.get(variable)
         if value:
-            yield Path(os.path.expandvars(value)).expanduser()
+            env_path = Path(os.path.expandvars(value)).expanduser()
+            yield env_path
+            if variable == "QNX_TARGET":
+                yield from env_path.parents
 
     home = Path.home()
     yield Path(r"C:\qnx800")
@@ -140,7 +143,8 @@ def discover_sdp(project_dir: str | Path = ".", config: dict[str, Any] | None = 
             return normalized
 
     raise ConfigError(
-        "Could not find QNX SDP 8.0. Set sdp.path or QNX_SDP_PATH to the SDP directory."
+        "Could not find QNX SDP 8.0. Set sdp.path, QNX_SDP_PATH, QNX_BASE, "
+        "or QNX_TARGET to a valid SDP installation."
     )
 
 

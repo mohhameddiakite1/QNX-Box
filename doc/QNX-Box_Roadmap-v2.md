@@ -44,9 +44,9 @@
 
 #### Milestone 2: `.so` Bundler, QEMU Manager & SSH Deployer (`run` + `test`)
 * [ ] **Implement `qnx_box/core/bundler.py`:** Run `nto*-readelf -d` on compiled binaries to parse `NEEDED` `.so` libraries and stage them into `.qnx-box/bundle/lib/`.
-* [ ] **Implement `qnx_box/core/qemu_manager.py`:** Support `target.image_path` or auto-generate/cache via `mkqnximage --type=qemu`, allocate free local TCP ports, and track warm VM state in `~/.qnx-box/state.json` (plus `--ci` teardown).
+* [ ] **Implement `qnx_box/core/qemu_manager.py`:** Support `target.image_path` or auto-generate/cache via `mkqnximage --type=qemu`, allocate free local TCP ports, and track warm VM state in `~/.qnx-box/state.json`; `qnx-box test` always tears down its VM.
 * [ ] **Implement `qnx_box/core/deployer.py`:** Upload binary + `lib/*.so` + `qnx-agent` via `paramiko` SFTP, execute over SSH (wrapping with `qnx-agent --exec` when present), stream live `stdout`/`stderr`, and pull `telemetry.json`.
-* [ ] **Wire up `qnx-box run` and `qnx-box test [--ci]`:** Verify full build-to-QEMU CLI execution on Windows.
+* [ ] **Wire up `qnx-box run` and `qnx-box test`:** Verify full build-to-QEMU CLI execution on Windows.
 
 #### Milestone 3: CI Workflow Generator & Cross-Platform Drivers
 * [ ] **Implement `qnx_box/core/ci_generator.py` & `qnx-box export-ci`:** Generate `.github/workflows/qnx-ci.yml`.

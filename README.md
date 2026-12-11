@@ -26,7 +26,7 @@ Status is based on implementation and verification to date. See the [full roadma
 | ✅ **Done** | Implement ELF dependency parsing and shared-library bundling. |
 | ✅ **Done** | Implement QEMU image lifecycle, port allocation, warm state, and CI teardown. |
 | 🟡 **Partial** | Implement SSH/SFTP deployment, execution, output capture, and telemetry retrieval; `qnx-agent` integration remains unfinished. |
-| ✅ **Done** | Wire up `qnx-box run` and `qnx-box test --ci`; verify Windows execution. |
+| ✅ **Done** | Wire up `qnx-box run` and `qnx-box test`; verify Windows execution and automatic VM cleanup. |
 | ✅ **Done** | Implement `qnx_box/core/ci_generator.py` and `qnx-box export-ci`. |
 
 ### Cross-Platform Drivers & Target Agent
@@ -173,8 +173,41 @@ run:
 qnx-box init        # Auto-detect CMake/Makefile/C and generate qnx.yaml
 qnx-box build       # Cross-compile with qcc and bundle .so libraries
 qnx-box run         # Deploy to QNX 8.0 QEMU and stream output + telemetry
-qnx-box test --ci   # Run automated tests in headless QEMU and return exit code
+qnx-box test        # Run tests in headless QEMU, then always stop the VM
 ```
+
+---
+
+## GitHub Actions CI
+
+The repository workflow in `.github/workflows/qnx-ci.yml` runs Python unit tests
+on GitHub-hosted Ubuntu runners for pushes and pull requests. Its QNX end-to-end
+job runs only on pushes or manual dispatch and requires a self-hosted runner
+with QNX SDP 8.0, a valid license, Python 3.11+, and QEMU installed. Fork pull
+requests do not run on the self-hosted runner.
+
+To register a per-user runner, open **Settings → Actions → Runners → New
+self-hosted runner** in the repository and follow GitHub's setup instructions.
+When configuring the runner, add your GitHub username as an additional label
+(for example, `./config.sh --url <repository-url> --token <registration-token>
+--labels <github-username>` on Linux). The runner must have the QNX environment
+available to the service account, including `QNX_BASE`, `QNX_SDP_PATH`, or
+`QNX_TARGET`, and the QEMU executable on `PATH`. Keep registration tokens
+private and install the runner as a service if it should be available when
+you are logged out.
+
+`qnx-box export-ci` generates a workflow for a user's QNX project with only
+the QNX QEMU test job. It runs on `[self-hosted, "${{ github.actor }}"]` for
+pushes or manual dispatch, with a five-minute job timeout. A teammate needs an
+online runner carrying their username label; jobs may otherwise wait in the
+queue. To share one runner, change `runs-on` in the generated file to
+`[self-hosted]` and ensure that runner is restricted to the repository.
+
+The actor label is for runner routing, not authorization. Self-hosted runners
+execute repository code with the runner account's permissions, so use a
+dedicated, least-privilege machine, restrict its runner group to the intended
+repository, avoid storing unrelated credentials there, and protect branches
+that can trigger pushes. 
 
 ---
 

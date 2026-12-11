@@ -46,19 +46,21 @@ def generate_ci_workflow(
 """
 
     name = _project_name(config)
-    test_cmd = str(config["run"].get("test_cmd") or "").strip()
-    test_step = "      - name: Run QNX tests\n"
-    test_step += "        run: qnx-box test --ci\n"
-
     workflow = f"""name: {name} CI
 
 on:
   push:
-  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
-  build-and-test:
-    runs-on: ubuntu-latest
+  qnx-test:
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    # For one shared runner, change runs-on to: [self-hosted]
+    runs-on: [self-hosted, "${{{{ github.actor }}}}"]
+    timeout-minutes: 5
 {defaults_block}    steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -78,21 +80,9 @@ jobs:
           python -m pip install -r requirements.txt
           python -m pip install -e .
 
-      - name: Generate QNX toolchain
-        run: qnx-box init
-
-{test_step}
+      - name: Run QNX tests
+        run: qnx-box test
 """
-
-    if test_cmd:
-        workflow = workflow.replace(
-            "      - name: Run QNX tests\n        run: qnx-box test --ci\n",
-            "      - name: Run QNX tests\n"
-            "        env:\n"
-            "          QNX_BOX_TEST_CMD: "
-            f'"{test_cmd}"\n'
-            "        run: qnx-box test --ci\n",
-        )
 
     return workflow
 

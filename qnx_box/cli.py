@@ -17,7 +17,7 @@ def build_parser() -> argparse.ArgumentParser:
     run_parser.add_argument("--ci", action="store_true")
 
     test_parser = subparsers.add_parser("test", help="Run the project test command")
-    test_parser.add_argument("--ci", action="store_true")
+    test_parser.add_argument("--ci", action="store_true", help=argparse.SUPPRESS)
 
     subparsers.add_parser("export-ci", help="Generate GitHub Actions CI")
 

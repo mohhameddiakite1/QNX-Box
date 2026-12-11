@@ -156,14 +156,14 @@ qnx-box/
 ### 5.2 Core Engine Modules (`qnx_box/core/` — MD)
 
 1. **`config.py` (SDP Discovery & Architecture Resolution):**
-   * **3-Tier SDP Lookup:** Checks `qnx.yaml` (`sdp.path`) -> environment variable (`QNX_SDP_PATH` or `QNX_TARGET`) -> standard paths (`C:\qnx800`, `~/qnx800`).
+   * **SDP Lookup:** Checks `qnx.yaml` (`sdp.path`) -> `QNX_SDP_PATH`, `QNX_BASE`, or `QNX_TARGET` (including SDP ancestors of `QNX_TARGET`) -> standard installation paths.
    * **Architecture Mapping:**
      * `x86_64` -> compiler `-Vgcc_ntox86_64`, readelf `ntox86_64-readelf`, QEMU `qemu-system-x86_64`
      * `aarch64le` -> compiler `-Vgcc_ntoaarch64le`, readelf `ntoaarch64-readelf`, QEMU `qemu-system-aarch64`
 
 2. **`compilers/` (Cross-Platform Build Drivers):**
    * **`WindowsCompiler`:** Executes `cmd.exe /c ""{sdp_path}\qnxsdp-env.bat" && {build_cmd}"` inside the project root.
-   * **`LinuxCompiler`:** Executes `bash -c "source '{sdp_path}/qnxsdp-env.sh' && {build_cmd}"`. Used natively on Linux desktops and inside GitHub Actions Ubuntu runners.
+   * **`LinuxCompiler`:** Executes `bash -c "source '{sdp_path}/qnxsdp-env.sh' && {build_cmd}"`. Used natively on Linux desktops and on provisioned self-hosted Linux runners.
    * **`MacDockerCompiler`:** Mounts the project directory into a persistent local Docker image (`qnx-sdp-800:latest` containing Linux SDP 8.0 + `.qnx` license) via `docker run --rm -v "{project_dir}:/workspace" -w /workspace qnx-sdp-800:latest bash -c "source /opt/qnx800/qnxsdp-env.sh && {build_cmd}"`.
 
 3. **`bundler.py` (ELF Shared Library Resolver):**
@@ -173,7 +173,7 @@ qnx-box/
 4. **`qemu_manager.py` (Hybrid Image & Warm VM Lifecycle):**
    * **Image Resolution:** Uses `target.image_path` if specified in `qnx.yaml`; otherwise checks `~/.qnx-box/images/{arch}/` and invokes `mkqnximage --type=qemu --arch={arch}` if not cached.
    * **Warm VM State (`~/.qnx-box/state.json`):** Stores `{"pid": 18420, "ssh_port": 54122, "arch": "x86_64", "image": "..."}`. On `run`, checks if the PID is alive and SSH responds; if so, reuses the running VM in <1 second. Otherwise allocates a free local TCP port (`socket.bind(('', 0))`), launches QEMU headlessly with `-netdev user,id=net0,hostfwd=tcp::{port}-:22`, and polls SSH until ready.
-   * **CI Ephemeral Mode (`--ci`):** Tears down the QEMU process cleanly after test execution completes.
+   * **Test Cleanup:** `qnx-box test` always stops its QEMU process after execution; the hidden `--ci` option is retained only for compatibility.
 
 5. **`deployer.py` (SFTP Sync & `qnx-agent` Execution):**
    * Connects via `paramiko` to `127.0.0.1:{ssh_port}` (`qnxuser` / `qnxuser`).
@@ -218,8 +218,17 @@ Install the CLI from the repository root with `python -m pip install -e .`; then
 * `qnx-box init` — Detects project type (`CMake`, `Makefile`, C/C++) and generates `qnx.yaml` (+ `.qnx-box/qnx800.toolchain.cmake`).
 * `qnx-box build` — Compiles the project for the target architecture and bundles `.so` dependencies.
 * `qnx-box run` — Builds (if needed), boots/reuses QEMU, deploys artifacts + `qnx-agent`, executes `run.cmd`, and prints output + telemetry.
-* `qnx-box test [--ci]` — Runs `test_cmd` inside QNX 8.0, exits with the target binary's exit code (`0` or non-zero), and cleans up QEMU if `--ci` is passed.
-* `qnx-box export-ci` — Writes a ready-to-use `.github/workflows/qnx-ci.yml` into the repository.
+* `qnx-box test` — Runs `test_cmd` inside QNX 8.0, exits with the target binary's exit code (`0` or non-zero), and always stops and cleans up QEMU. `--ci` remains a hidden compatibility alias.
+* `qnx-box export-ci` — Writes a self-hosted GitHub Actions workflow that runs the QNX QEMU test on pushes or manual dispatch. The generated workflow uses a runner labeled with the triggering GitHub username and has a five-minute timeout.
+
+The repository's own workflow separates hosted Python unit tests from the QNX
+end-to-end test. Python tests run on `ubuntu-latest`; the QNX job runs only on
+pushes or manual dispatch using an actor-labeled self-hosted runner with QNX
+SDP 8.0, a valid license, and QEMU installed. It intentionally does not run on
+pull requests. Teams may change the generated `runs-on` labels to
+`[self-hosted]` to share a runner, but runner labels are routing rather than
+authorization. Restrict runner access to the repository and use a dedicated,
+least-privilege machine because workflow code executes on the runner.
 * `qnx-box studio [--port 5050]` — Starts the Flask server on localhost.
 
 ### 6.2 Flask API Endpoints (`qnx_box/server.py` <-> `studio-ui/`)
@@ -242,7 +251,7 @@ Install the CLI from the repository root with `python -m pip install -e .`; then
 | Host Platform | Detection (`platform`) | Build Execution | QEMU Execution | Target Arch Default |
 | :--- | :--- | :--- | :--- | :--- |
 | **Windows 10/11** | `Windows` (`AMD64`) | Native `qnxsdp-env.bat` + `qcc` | Native `qemu-system-x86_64` (`-accel whpx` fallback TCG) | `x86_64` |
-| **Linux / GitHub Actions** | `Linux` (`x86_64`) | Native `qnxsdp-env.sh` + `qcc` | Native `qemu-system-x86_64` (`-enable-kvm` fallback TCG) | `x86_64` |
+| **Linux / self-hosted GitHub Actions** | `Linux` (`x86_64`) | Native `qnxsdp-env.sh` + `qcc` | Native `qemu-system-x86_64` (`-enable-kvm` fallback TCG) | `x86_64` |
 | **macOS (Intel)** | `Darwin` (`x86_64`) | `DockerCompiler` (`qnx-sdp-800` container) | Native Homebrew `qemu-system-x86_64` (`-accel hvf`) | `x86_64` |
 | **macOS (Apple Silicon)** | `Darwin` (`arm64`) | `DockerCompiler` (`qnx-sdp-800` container) | Native Homebrew `qemu-system-aarch64` (`-accel hvf`) | `aarch64le` |
 

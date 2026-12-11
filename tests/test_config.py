@@ -114,7 +114,7 @@ run:
 
         print_mock.assert_called_once_with(result["stdout"], end="")
 
-    def test_test_project_stops_vm_in_ci_mode(self):
+    def test_test_project_stops_vm_without_ci_flag(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             project = self._make_run_project(temp_dir)
             build_result = {
@@ -155,11 +155,54 @@ run:
                     return_value=fake_deployer,
                 ),
             ):
-                result = test_project(project, ci=True)
+                result = test_project(project)
 
             self.assertTrue(result["success"])
             fake_manager.stop_vm.assert_called_once()
             fake_deployer.close.assert_called_once()
+
+    def test_test_project_stops_vm_if_deployer_close_fails(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project = self._make_run_project(temp_dir)
+            build_result = {
+                "artifact": str(project / "app"),
+                "bundle_dir": str(project / ".qnx-box" / "bundle" / "lib"),
+                "bundled_libraries": [],
+            }
+            fake_manager = unittest.mock.MagicMock()
+            fake_manager.ensure_vm.return_value = {"ssh_port": 2222}
+            fake_deployer = unittest.mock.MagicMock()
+            fake_deployer.close.side_effect = RuntimeError("close failed")
+            fake_deployer.deploy.return_value = {
+                "remote_dir": "/home/qnxuser/qnx-box",
+                "remote_binary": "/home/qnxuser/qnx-box/app",
+                "remote_lib_dir": "/home/qnxuser/qnx-box/lib",
+            }
+            fake_deployer.execute.return_value = {
+                "exit_code": 0,
+                "stdout": "",
+                "stderr": "",
+            }
+            fake_deployer.retrieve.return_value = False
+
+            with (
+                patch(
+                    "qnx_box.core.orchestrator.build_project",
+                    return_value=build_result,
+                ),
+                patch(
+                    "qnx_box.core.orchestrator.QemuManager",
+                    return_value=fake_manager,
+                ),
+                patch(
+                    "qnx_box.core.orchestrator.Deployer",
+                    return_value=fake_deployer,
+                ),
+                self.assertRaisesRegex(RuntimeError, "close failed"),
+            ):
+                test_project(project)
+
+            fake_manager.stop_vm.assert_called_once()
 
     def test_deployer_rejects_missing_artifact(self):
         deployer = Deployer(2222)
@@ -585,7 +628,7 @@ run:
     def test_load_example_project(self):
         project = load_project("examples/01-hello-qnx")
 
-        self.assertEqual(project["project"]["name"], "hello-qnx")
+        self.assertEqual(project["project"]["name"], "01-hello-qnx")
         self.assertEqual(project["target"]["arch"], "auto")
         self.assertEqual(project["build"]["system"], "cmake")
 
@@ -630,6 +673,44 @@ run:
             (sdp / "qnxsdp-env.sh").write_text("", encoding="utf-8")
 
             with patch.dict(os.environ, {"QNX_SDP_PATH": str(sdp)}, clear=False):
+                discovered = discover_sdp(".", {"sdp": {"path": ""}})
+
+            self.assertEqual(discovered, sdp.resolve())
+
+    def test_qnx_base_environment_is_discovered(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            sdp = Path(temp_dir)
+            (sdp / "qnxsdp-env.sh").write_text("", encoding="utf-8")
+
+            with patch.dict(
+                os.environ,
+                {
+                    "QNX_SDP_PATH": "",
+                    "QNX_BASE": str(sdp),
+                    "QNX_TARGET": "",
+                },
+                clear=False,
+            ):
+                discovered = discover_sdp(".", {"sdp": {"path": ""}})
+
+            self.assertEqual(discovered, sdp.resolve())
+
+    def test_qnx_target_environment_resolves_sdp_parent(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            sdp = Path(temp_dir)
+            target = sdp / "target" / "qnx8"
+            target.mkdir(parents=True)
+            (sdp / "qnxsdp-env.sh").write_text("", encoding="utf-8")
+
+            with patch.dict(
+                os.environ,
+                {
+                    "QNX_SDP_PATH": "",
+                    "QNX_BASE": "",
+                    "QNX_TARGET": str(target),
+                },
+                clear=False,
+            ):
                 discovered = discover_sdp(".", {"sdp": {"path": ""}})
 
             self.assertEqual(discovered, sdp.resolve())
