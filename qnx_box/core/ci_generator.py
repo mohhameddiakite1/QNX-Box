@@ -9,6 +9,15 @@ from qnx_box.core.config import ConfigError, load_project
 DEFAULT_CI_PATH = Path(".github") / "workflows" / "qnx-ci.yml"
 
 
+def _find_repo_root(start_path: Path) -> Path:
+    """Walk up from start_path to find the Git repository root."""
+    resolved = start_path.resolve()
+    for parent in [resolved, *resolved.parents]:
+        if (parent / ".git").exists():
+            return parent
+    return resolved
+
+
 def _project_name(config: dict[str, Any]) -> str:
     name = str(config["project"]["name"]).strip()
     return name or "QNX 8.0 CI"
@@ -20,10 +29,21 @@ def generate_ci_workflow(
     """Generate a GitHub Actions workflow for a QNX-Box project."""
     if isinstance(project_dir, dict):
         config = project_dir
-        project_path = Path(".")
+        project_path = Path(".").resolve()
     else:
         project_path = Path(project_dir).resolve()
         config = load_project(project_path)
+
+    repo_root = _find_repo_root(project_path)
+    rel_project_dir = project_path.relative_to(repo_root).as_posix()
+
+    defaults_block = ""
+    if rel_project_dir != ".":
+        defaults_block = f"""    defaults:
+      run:
+        working-directory: {rel_project_dir}
+
+"""
 
     name = _project_name(config)
     test_cmd = str(config["run"].get("test_cmd") or "").strip()
@@ -39,8 +59,7 @@ on:
 jobs:
   build-and-test:
     runs-on: ubuntu-latest
-
-    steps:
+{defaults_block}    steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
@@ -80,8 +99,10 @@ def export_ci(
 ) -> dict[str, Any]:
     """Generate the workflow and optionally write it to the repository."""
     project_path = Path(project_dir).resolve()
+    repo_root = _find_repo_root(project_path)
+
     yaml_text = generate_ci_workflow(project_path)
-    ci_path = project_path / DEFAULT_CI_PATH
+    ci_path = repo_root / DEFAULT_CI_PATH
 
     written = False
     if write_file:
@@ -91,7 +112,7 @@ def export_ci(
 
     return {
         "yaml": yaml_text,
-        "path": str(DEFAULT_CI_PATH).replace("\\", "/"),
+        "path": str(ci_path),
         "written": written,
     }
 
