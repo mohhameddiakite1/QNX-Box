@@ -179,11 +179,13 @@ class Deployer:
             )
 
         try:
-            _, stdout, stderr = self.client.exec_command(
+            stdin, stdout, stderr = self.client.exec_command(
                 command,
                 timeout=timeout_sec,
                 get_pty=interactive,
             )
+            if not interactive:
+                stdin.close()
             channel = stdout.channel
             if interactive:
                 try:

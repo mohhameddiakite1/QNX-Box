@@ -2,6 +2,7 @@
 
 import platform
 import queue
+import secrets
 import sys
 import threading
 import time
@@ -9,6 +10,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from flask import Flask, Response, jsonify, request, send_from_directory
+import paramiko
 
 from qnx_box.core.build import BuildError, build_project
 from qnx_box.core.config import (
@@ -18,7 +20,9 @@ from qnx_box.core.config import (
     load_project,
     resolve_architecture,
 )
+from qnx_box.core.deployer import Deployer, DeployError
 from qnx_box.core.orchestrator import RunError, run_project, test_project
+from qnx_box.core.qemu_manager import QemuError, QemuManager
 
 # The Studio controls the project in the directory it was launched from;
 # every core call is relative to the current directory (see README).
@@ -26,6 +30,8 @@ PROJECT_DIR = "."
 
 _log_queue: "queue.Queue[str]" = queue.Queue()
 _job_lock = threading.Lock()
+_shell_lock = threading.RLock()
+_shell_session: dict[str, Any] | None = None
 
 
 class _TeeStream:
@@ -115,6 +121,11 @@ def _real_status() -> dict[str, Any]:
         "sdp_found": False,
         "qemu_running": False,
         "ssh_port": None,
+        "ssh_ready": False,
+        "qemu_pid": None,
+        "qemu_arch": None,
+        "uptime_sec": None,
+        "idle_sec": None,
     }
     config = None
     try:
@@ -130,17 +141,51 @@ def _real_status() -> dict[str, Any]:
     try:
         # Read-only: _read_state/is_pid_alive never mutate the state file,
         # unlike reuse_or_clear_state() which would clear it.
-        from qnx_box.core.qemu_manager import QemuManager
-
-        manager = QemuManager(PROJECT_DIR)
+        manager = QemuManager(None)
         state = manager._read_state()
         pid = state.get("pid")
         if pid and manager.is_pid_alive(pid):
             payload["qemu_running"] = True
             payload["ssh_port"] = state.get("ssh_port")
+            payload["qemu_pid"] = pid
+            payload["qemu_arch"] = state.get("arch")
+            payload["ssh_ready"] = bool(
+                isinstance(state.get("ssh_port"), int)
+                and manager.is_ssh_ready(state["ssh_port"])
+            )
+            now = time.time()
+            started_at = state.get("started_at")
+            last_activity = state.get("last_activity")
+            payload["uptime_sec"] = (
+                max(0, int(now - started_at))
+                if isinstance(started_at, (int, float))
+                else None
+            )
+            payload["idle_sec"] = (
+                max(0, int(now - last_activity))
+                if isinstance(last_activity, (int, float))
+                else None
+            )
     except Exception:
         pass
     return payload
+
+
+def _close_shell_session() -> bool:
+    """Close the active browser shell and its SSH resources, if any."""
+    global _shell_session
+    with _shell_lock:
+        session = _shell_session
+        if session is None:
+            return False
+        try:
+            session["deployer"].close()
+            _log_queue.put("[studio] shell session closed")
+        except (OSError, paramiko.SSHException) as exc:
+            raise DeployError(f"Could not close the Studio shell: {exc}") from exc
+        finally:
+            _shell_session = None
+        return True
 
 
 def create_app() -> Flask:
@@ -161,6 +206,15 @@ def create_app() -> Flask:
     @app.get("/api/status")
     def status():
         return jsonify(_real_status())
+
+    @app.post("/api/stop")
+    def stop():
+        def _do_stop() -> dict[str, Any]:
+            _close_shell_session()
+            stopped = QemuManager(None).stop_vm()
+            return {"success": True, "stopped": stopped}
+
+        return _run_job("stop", _do_stop)
 
     @app.get("/api/project")
     def project():
@@ -184,16 +238,156 @@ def create_app() -> Flask:
     def run():
         body = request.get_json(silent=True) or {}
         mode = body.get("mode", "run")
-        ci = bool(body.get("ci", False))
         if mode == "test":
-            return _run_job("test", lambda: test_project(PROJECT_DIR, ci=ci))
-        return _run_job("run", lambda: run_project(PROJECT_DIR, ci=ci))
+            return _run_job("test", lambda: test_project(PROJECT_DIR))
+        if mode != "run":
+            return (
+                jsonify(
+                    {
+                        "success": False,
+                        "error": "mode must be 'run' or 'test'",
+                    }
+                ),
+                400,
+            )
+        return _run_job(
+            "run",
+            lambda: run_project(PROJECT_DIR, interactive=False),
+        )
 
     @app.post("/api/test")
     def test():
+        return _run_job("test", lambda: test_project(PROJECT_DIR))
+
+    @app.post("/api/shell")
+    def shell_open():
+        global _shell_session
+        if not _job_lock.acquire(blocking=False):
+            return (
+                jsonify(
+                    {
+                        "success": False,
+                        "error": "Another qnx-box job is already running",
+                    }
+                ),
+                409,
+            )
+        manager = None
+        deployer = None
+        try:
+            with _shell_lock:
+                if _shell_session is not None:
+                    return (
+                        jsonify(
+                            {
+                                "success": False,
+                                "error": "A shell session is already open",
+                            }
+                        ),
+                        409,
+                    )
+
+            manager = QemuManager(PROJECT_DIR)
+            vm = manager.ensure_vm()
+            deployer = Deployer(ssh_port=int(vm["ssh_port"]))
+            deployer.connect()
+            if deployer.client is None:
+                raise DeployError("Not connected to the QNX target")
+            channel = deployer.client.invoke_shell(term="xterm")
+            session_id = secrets.token_urlsafe(24)
+            with _shell_lock:
+                _shell_session = {
+                    "id": session_id,
+                    "channel": channel,
+                    "deployer": deployer,
+                    "manager": manager,
+                    "token": str(vm.get("token", "")),
+                }
+            _log_queue.put("[studio] shell session opened")
+            return jsonify({"success": True, "session_id": session_id})
+        except (
+            ConfigError,
+            DeployError,
+            QemuError,
+            OSError,
+            paramiko.SSHException,
+        ) as exc:
+            if deployer is not None:
+                deployer.close()
+            _log_queue.put(f"[studio] shell failed: {exc}")
+            return jsonify({"success": False, "error": str(exc)}), 400
+        finally:
+            _job_lock.release()
+
+    @app.get("/api/shell/<session_id>/output")
+    def shell_output(session_id: str):
+        with _shell_lock:
+            session = _shell_session
+            if session is None or session["id"] != session_id:
+                return jsonify({"success": False, "error": "Shell session not found"}), 404
+            channel = session["channel"]
+            try:
+                chunks = []
+                remaining = 65536
+                while remaining and channel.recv_ready():
+                    chunk = channel.recv(min(32768, remaining))
+                    if not chunk:
+                        break
+                    chunks.append(chunk)
+                    remaining -= len(chunk)
+                output = b"".join(chunks).decode("utf-8", errors="replace")
+                active = not channel.closed and not channel.exit_status_ready()
+                if active:
+                    session["manager"].touch_activity(session["token"])
+                if not active:
+                    _close_shell_session()
+                return jsonify({"success": True, "output": output, "active": active})
+            except (EOFError, OSError, paramiko.SSHException) as exc:
+                try:
+                    _close_shell_session()
+                except DeployError as close_error:
+                    exc = RuntimeError(f"{exc}; {close_error}")
+                return jsonify({"success": False, "error": str(exc)}), 400
+
+    @app.post("/api/shell/<session_id>/input")
+    def shell_input(session_id: str):
         body = request.get_json(silent=True) or {}
-        ci = bool(body.get("ci", False))
-        return _run_job("test", lambda: test_project(PROJECT_DIR, ci=ci))
+        data = body.get("data")
+        if not isinstance(data, str) or len(data) > 4096:
+            return (
+                jsonify(
+                    {
+                        "success": False,
+                        "error": "data must be text no longer than 4096 characters",
+                    }
+                ),
+                400,
+            )
+        with _shell_lock:
+            session = _shell_session
+            if session is None or session["id"] != session_id:
+                return jsonify({"success": False, "error": "Shell session not found"}), 404
+            try:
+                session["channel"].sendall(data.encode("utf-8"))
+                session["manager"].touch_activity(session["token"])
+                return jsonify({"success": True})
+            except (EOFError, OSError, paramiko.SSHException) as exc:
+                try:
+                    _close_shell_session()
+                except DeployError as close_error:
+                    exc = RuntimeError(f"{exc}; {close_error}")
+                return jsonify({"success": False, "error": str(exc)}), 400
+
+    @app.post("/api/shell/<session_id>/close")
+    def shell_close(session_id: str):
+        with _shell_lock:
+            if _shell_session is None or _shell_session["id"] != session_id:
+                return jsonify({"success": False, "error": "Shell session not found"}), 404
+            try:
+                _close_shell_session()
+            except (DeployError, OSError, paramiko.SSHException) as exc:
+                return jsonify({"success": False, "error": str(exc)}), 400
+            return jsonify({"success": True})
 
     @app.get("/api/stats")
     def stats():

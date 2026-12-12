@@ -7,6 +7,15 @@ function appendTerminal(text) {
   terminal.scrollTop = terminal.scrollHeight;
 }
 
+function appendShellTerminal(text) {
+  const terminal = document.querySelector("#shell-terminal");
+  terminal.textContent += text;
+  if (terminal.textContent.length > 100000) {
+    terminal.textContent = terminal.textContent.slice(-50000);
+  }
+  terminal.scrollTop = terminal.scrollHeight;
+}
+
 function makePill(label, value, state, dotClass) {
   const pill = document.createElement("span");
   pill.className = "pill" + (state ? " pill-" + state : "");
@@ -45,8 +54,23 @@ async function refreshStatus() {
         ? makePill("QEMU", "running", "ok", "dot-pulse")
         : makePill("QEMU", "stopped", "neutral", "dot-idle")
     );
+    if (status.qemu_pid) {
+      container.appendChild(makePill("PID", String(status.qemu_pid), null, null));
+    }
+    if (status.qemu_arch) {
+      container.appendChild(makePill("VM arch", status.qemu_arch, null, null));
+    }
     if (status.ssh_port) {
-      container.appendChild(makePill("SSH", ":" + status.ssh_port, null, null));
+      const readiness = status.ssh_ready ? "ready" : "not ready";
+      container.appendChild(
+        makePill("SSH", `:${status.ssh_port} ${readiness}`, status.ssh_ready ? "ok" : "neutral", null)
+      );
+    }
+    if (status.uptime_sec !== null && status.uptime_sec !== undefined) {
+      container.appendChild(makePill("Uptime", `${status.uptime_sec}s`, null, null));
+    }
+    if (status.idle_sec !== null && status.idle_sec !== undefined) {
+      container.appendChild(makePill("Idle", `${status.idle_sec}s`, null, null));
     }
   } catch (error) {
     container.textContent = "";
@@ -84,6 +108,9 @@ async function runAction(button) {
     if (result.telemetry) {
       document.querySelector("#telemetry").textContent = JSON.stringify(result.telemetry, null, 2);
     }
+    if (button.dataset.action === "/api/stop" && result.success) {
+      finishShellUI();
+    }
   } catch (error) {
     appendTerminal(`[studio] ${label} request failed: ${error}\n`);
   } finally {
@@ -95,6 +122,135 @@ async function runAction(button) {
 
 document.querySelectorAll("[data-action]").forEach((button) => {
   button.addEventListener("click", () => runAction(button));
+});
+
+let shellSessionId = null;
+let shellPollTimer = null;
+
+function finishShellUI(message) {
+  if (shellPollTimer !== null) {
+    clearInterval(shellPollTimer);
+    shellPollTimer = null;
+  }
+  shellSessionId = null;
+  document.querySelector("#shell-panel").hidden = true;
+  document.querySelector("#shell-state").textContent = message || "Disconnected";
+  document.querySelector("#shell-command").disabled = true;
+  document.querySelector("#send-shell-input").disabled = true;
+  document.querySelector("#open-shell").disabled = false;
+}
+
+async function pollShellOutput() {
+  if (!shellSessionId) return;
+  try {
+    const response = await fetch(`/api/shell/${encodeURIComponent(shellSessionId)}/output`);
+    const result = await response.json();
+    if (response.status === 404) {
+      finishShellUI("Disconnected");
+      refreshStatus();
+      return;
+    }
+    if (!response.ok || result.error) {
+      appendTerminal(`[studio] Shell error: ${result.error || response.statusText}\n`);
+      finishShellUI("Disconnected");
+      return;
+    }
+    appendShellTerminal(result.output);
+    if (!result.active) {
+      finishShellUI("Session ended");
+      refreshStatus();
+    }
+  } catch (error) {
+    appendTerminal(`[studio] Shell output request failed: ${error}\n`);
+    finishShellUI("Disconnected");
+  }
+}
+
+document.querySelector("#open-shell").addEventListener("click", async (event) => {
+  const button = event.currentTarget;
+  button.disabled = true;
+  try {
+    const response = await fetch("/api/shell", { method: "POST" });
+    const result = await response.json();
+    if (!response.ok || result.error) {
+      appendTerminal(`[studio] Shell error: ${result.error || response.statusText}\n`);
+      button.disabled = false;
+      return;
+    }
+    shellSessionId = result.session_id;
+    document.querySelector("#shell-panel").hidden = false;
+    document.querySelector("#shell-state").textContent = "Connected";
+    document.querySelector("#shell-command").disabled = false;
+    document.querySelector("#send-shell-input").disabled = false;
+    document.querySelector("#shell-command").focus();
+    appendShellTerminal("Connected to QNX. Enter a command and press Send.\n");
+    shellPollTimer = setInterval(pollShellOutput, 300);
+    pollShellOutput();
+    refreshStatus();
+  } catch (error) {
+    appendTerminal(`[studio] Shell request failed: ${error}\n`);
+    button.disabled = false;
+  }
+});
+
+document.querySelector("#shell-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (!shellSessionId) return;
+  const input = document.querySelector("#shell-command");
+  const data = input.value;
+  if (!data) return;
+  document.querySelector("#send-shell-input").disabled = true;
+  try {
+    const response = await fetch(`/api/shell/${encodeURIComponent(shellSessionId)}/input`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ data: `${data}\n` }),
+    });
+    const result = await response.json();
+    if (!response.ok || result.error) {
+      appendTerminal(`[studio] Shell input error: ${result.error || response.statusText}\n`);
+      finishShellUI("Disconnected");
+      return;
+    }
+    input.value = "";
+    input.focus();
+  } catch (error) {
+    appendTerminal(`[studio] Shell input request failed: ${error}\n`);
+  } finally {
+    if (shellSessionId) document.querySelector("#send-shell-input").disabled = false;
+  }
+});
+
+document.querySelector("#close-shell").addEventListener("click", async () => {
+  const sessionId = shellSessionId;
+  finishShellUI();
+  if (!sessionId) return;
+  try {
+    const response = await fetch(`/api/shell/${encodeURIComponent(sessionId)}/close`, {
+      method: "POST",
+    });
+    const result = await response.json();
+    if (!response.ok || result.error) {
+      appendTerminal(`[studio] Shell close error: ${result.error || response.statusText}\n`);
+    }
+  } catch (error) {
+    appendTerminal(`[studio] Shell close request failed: ${error}\n`);
+  }
+  refreshStatus();
+});
+
+window.addEventListener("pagehide", () => {
+  if (shellSessionId) {
+    navigator.sendBeacon(
+      `/api/shell/${encodeURIComponent(shellSessionId)}/close`,
+      new Blob([], { type: "application/json" })
+    );
+  }
+});
+
+document.querySelector("#refresh-status").addEventListener("click", () => {
+  refreshStatus();
+  appendTerminal("[studio] Status refreshed\n");
 });
 
 document.querySelector("#export-ci").addEventListener("click", async () => {

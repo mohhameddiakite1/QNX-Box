@@ -29,8 +29,25 @@
           <button type="button" class="btn-strong" data-action="/api/build" title="Cross-compile the project and bundle its libraries">Build</button>
           <button type="button" class="btn-primary" data-action="/api/run" data-mode="run" title="Deploy to the QEMU target and run">Run</button>
           <button type="button" data-action="/api/run" data-mode="test" title="Run the project test command on the target">Test</button>
+          <button type="button" data-action="/api/stop" title="Stop the tracked QEMU VM">Stop</button>
+          <button type="button" id="refresh-status" title="Refresh host and QEMU status">Status</button>
+          <button type="button" id="open-shell" title="Open a browser SSH shell to QNX">Shell</button>
           <button type="button" id="export-ci" title="Generate the GitHub Actions workflow for this project">Export CI</button>
         </div>
+      </section>
+
+      <section id="shell-panel" class="panel shell-panel" hidden>
+        <div class="panel-head">
+          <h2>QNX shell</h2>
+          <span id="shell-state" class="panel-hint">Connecting...</span>
+          <button type="button" id="close-shell" class="btn-small">Close shell</button>
+        </div>
+        <pre id="shell-terminal" aria-live="polite"></pre>
+        <form id="shell-form" class="shell-input">
+          <label for="shell-command">Command</label>
+          <input id="shell-command" type="text" autocomplete="off" spellcheck="false" disabled>
+          <button type="submit" id="send-shell-input" disabled>Send</button>
+        </form>
       </section>
 
       <div class="grid">
