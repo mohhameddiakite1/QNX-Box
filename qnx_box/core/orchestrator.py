@@ -2,6 +2,7 @@
 
 import json
 import shlex
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -38,8 +39,8 @@ def _read_telemetry(path: Path) -> dict[str, Any] | None:
 
 def _execute_project(
     project_dir: str | Path,
-    ci: bool,
     command_key: str,
+    interactive: bool = False,
 ) -> dict[str, Any]:
     project_path = Path(project_dir).resolve()
     try:
@@ -79,12 +80,29 @@ def _execute_project(
             raise RunError(f"qnx.yaml run.{command_key} is missing")
 
         _, arguments = _parse_command(configured_command)
-        timeout = float(config["run"].get("timeout_sec", 30))
+        if command_key == "test_cmd":
+            configured_timeout = config["run"].get("test_timeout_sec")
+        elif interactive:
+            configured_timeout = None
+        else:
+            configured_timeout = config["run"].get("timeout_sec", 30)
+        timeout = (
+            float(configured_timeout)
+            if configured_timeout is not None
+            else None
+        )
+        token = str(vm_state.get("token", ""))
+
+        def refresh_activity() -> None:
+            manager.touch_activity(token)
+
         execution = deployer.execute(
             remote_binary=deployed["remote_binary"],
             args=arguments,
             timeout_sec=timeout,
             remote_lib_dir=deployed["remote_lib_dir"],
+            interactive=interactive,
+            on_activity=refresh_activity,
         )
 
         telemetry_path = project_path / ".qnx-box" / "telemetry.json"
@@ -101,6 +119,7 @@ def _execute_project(
             "stderr": str(execution["stderr"]),
             "telemetry": telemetry,
             "vm": vm_state,
+            "interactive": bool(execution.get("interactive", False)),
             "artifact": build_result["artifact"],
             "bundled_libraries": build_result["bundled_libraries"],
             "remote": deployed,
@@ -112,19 +131,21 @@ def _execute_project(
             if deployer is not None:
                 deployer.close()
         finally:
-            if (ci or command_key == "test_cmd") and vm_state is not None:
+            if command_key == "test_cmd" and vm_state is not None:
                 manager.stop_vm()
 
 
-def run_project(project_dir: str | Path = ".", ci: bool = False) -> dict[str, Any]:
+def run_project(
+    project_dir: str | Path = ".",
+    interactive: bool | None = None,
+) -> dict[str, Any]:
     """Build, deploy, and execute qnx.yaml run.cmd."""
-    return _execute_project(project_dir, ci, "cmd")
+    if interactive is None:
+        interactive = sys.stdin.isatty()
+    return _execute_project(project_dir, "cmd", interactive=interactive)
 
 
-def test_project(project_dir: str | Path = ".", ci: bool = False) -> dict[str, Any]:
+def test_project(project_dir: str | Path = ".") -> dict[str, Any]:
     """Run qnx.yaml run.test_cmd and always stop QEMU.
-
-    The ci argument is retained as a compatibility alias; test runs always
-    clean up QEMU regardless of its value.
     """
-    return _execute_project(project_dir, True, "test_cmd")
+    return _execute_project(project_dir, "test_cmd")

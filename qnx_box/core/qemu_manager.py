@@ -8,6 +8,7 @@ import shutil
 import signal
 import socket
 import subprocess
+import sys
 import tempfile
 import time
 import uuid
@@ -31,13 +32,20 @@ class QemuManager:
 
     def __init__(
         self,
-        project_dir: str | Path = ".",
+        project_dir: str | Path | None = ".",
         state_path: str | Path | None = None,
     ) -> None:
-        self.project_dir = Path(project_dir).resolve()
-        self.config = load_project(self.project_dir)
-        self.architecture = resolve_architecture(self.config)
-        get_arch_tools(self.architecture)
+        self.project_dir = Path(project_dir).resolve() if project_dir else None
+        self.config = (
+            load_project(self.project_dir)
+            if self.project_dir is not None
+            else {}
+        )
+        self.architecture = (
+            resolve_architecture(self.config) if self.config else ""
+        )
+        if self.architecture:
+            get_arch_tools(self.architecture)
 
         if state_path is None:
             state_path = Path.home() / ".qnx-box" / "state.json"
@@ -60,6 +68,10 @@ class QemuManager:
             encoding="utf-8",
         )
         temporary.replace(self.state_path)
+
+    def _require_project(self) -> None:
+        if self.project_dir is None or not self.config:
+            raise QemuError("This VM operation requires a project with qnx.yaml")
 
     def allocate_port(self) -> int:
         """Allocate an ephemeral local port for guest SSH forwarding."""
@@ -97,6 +109,86 @@ class QemuManager:
         except (OSError, ProcessLookupError):
             return False
 
+    @staticmethod
+    def process_executable(pid: int) -> str | None:
+        """Return a process executable path where the host exposes one."""
+        if os.name == "nt":
+            from ctypes import wintypes
+
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            open_process = kernel32.OpenProcess
+            open_process.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+            open_process.restype = wintypes.HANDLE
+            query_image = kernel32.QueryFullProcessImageNameW
+            query_image.argtypes = [
+                wintypes.HANDLE,
+                wintypes.DWORD,
+                wintypes.LPWSTR,
+                ctypes.POINTER(wintypes.DWORD),
+            ]
+            query_image.restype = wintypes.BOOL
+            close_handle = kernel32.CloseHandle
+            close_handle.argtypes = [wintypes.HANDLE]
+            close_handle.restype = wintypes.BOOL
+            handle = open_process(0x1000, False, pid)
+            if not handle:
+                return None
+            try:
+                size = wintypes.DWORD(32768)
+                executable = ctypes.create_unicode_buffer(size.value)
+                if not query_image(
+                    handle,
+                    0,
+                    executable,
+                    ctypes.byref(size),
+                ):
+                    return None
+                return executable.value
+            finally:
+                close_handle(handle)
+
+        executable_path = Path(f"/proc/{pid}/exe")
+        try:
+            return str(executable_path.resolve(strict=True))
+        except OSError:
+            try:
+                result = subprocess.run(
+                    ["ps", "-p", str(pid), "-o", "comm="],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+            except OSError:
+                return None
+            executable = result.stdout.strip()
+            return executable or None
+
+    @classmethod
+    def is_qemu_process(
+        cls,
+        pid: int,
+        expected_executable: str | None = None,
+    ) -> bool:
+        """Verify that a live PID belongs to a QEMU system emulator."""
+        executable = cls.process_executable(pid)
+        if not executable:
+            return False
+        if not Path(executable).name.lower().startswith("qemu-system-"):
+            return False
+        if expected_executable is not None:
+            try:
+                expected = str(Path(expected_executable).resolve())
+                actual_path = Path(executable)
+                actual = str(actual_path.resolve()) if actual_path.is_absolute() else executable
+            except OSError:
+                return False
+            if (
+                os.path.normcase(actual) != os.path.normcase(expected)
+                and Path(actual).name.lower() != Path(expected).name.lower()
+            ):
+                return False
+        return True
+
     def is_ssh_ready(
         self,
         port: int,
@@ -122,6 +214,7 @@ class QemuManager:
 
     def reuse_or_clear_state(self) -> dict[str, Any] | None:
         """Reuse a live VM for this architecture, otherwise clear stale state."""
+        self._require_project()
         state = self._read_state()
         pid = state.get("pid")
         port = state.get("ssh_port")
@@ -132,6 +225,15 @@ class QemuManager:
             and self.is_pid_alive(pid)
             and self.is_ssh_ready(port)
         ):
+            now = time.time()
+            state.setdefault("started_at", now)
+            state.setdefault("last_activity", now)
+            state["idle_timeout_min"] = self.config.get("target", {}).get(
+                "idle_timeout_min",
+                20,
+            )
+            state.setdefault("token", uuid.uuid4().hex)
+            self._write_state(state)
             return state
 
         if state:
@@ -140,6 +242,7 @@ class QemuManager:
 
     def resolve_image(self) -> tuple[Path, Path]:
         """Resolve a configured image or create/cache the standard QEMU image."""
+        self._require_project()
         configured = str(self.config.get("target", {}).get("image_path", "")).strip()
         if configured:
             image_path = Path(os.path.expandvars(configured)).expanduser()
@@ -265,12 +368,21 @@ class QemuManager:
         poll_interval_sec: float = 0.5,
     ) -> dict[str, Any]:
         """Start or reuse a VM and return its PID and forwarded SSH port."""
+        self._require_project()
         reused = self.reuse_or_clear_state()
         if reused is not None:
+            try:
+                self._ensure_watchdog(reused)
+            except QemuError:
+                self.stop_vm()
+                raise
             return reused
 
         disk, kernel = self.resolve_image()
         port = self.allocate_port()
+        monitor_port = self.allocate_port()
+        while monitor_port == port:
+            monitor_port = self.allocate_port()
         target = get_arch_tools(self.architecture)
         qemu = shutil.which(target["qemu"])
         if qemu is None:
@@ -288,7 +400,7 @@ class QemuManager:
         log_dir = Path.home() / ".qnx-box" / "logs"
         log_dir.mkdir(parents=True, exist_ok=True)
         log_path = log_dir / f"qemu-{self.architecture}.log"
-        serial_log_path = log_dir / "qemu_serial.log"
+        serial_log_path = log_dir / f"qemu_serial-{uuid.uuid4().hex}.log"
 
         # QNX boots from ifs.bin while disk-qemu.vmdk holds the writable image.
         command = [
@@ -305,7 +417,7 @@ class QemuManager:
             str(kernel),
             "-nographic",
             "-monitor",
-            "none",
+            f"tcp:127.0.0.1:{monitor_port},server=on,wait=off",
             "-serial",
             f"file:{serial_log_path}",
             "-netdev",
@@ -324,12 +436,20 @@ class QemuManager:
                 cwd=str(disk.parent),
             )
 
+        now = time.time()
+        idle_timeout = self.config.get("target", {}).get("idle_timeout_min", 20)
         state = {
             "pid": process.pid,
+            "qemu": str(Path(qemu).resolve()),
             "ssh_port": port,
+            "monitor_port": monitor_port,
             "arch": self.architecture,
             "image": str(disk),
             "log": str(log_path),
+            "started_at": now,
+            "last_activity": now,
+            "idle_timeout_min": idle_timeout,
+            "token": uuid.uuid4().hex,
         }
         self._write_state(state)
 
@@ -343,6 +463,11 @@ class QemuManager:
                     f"{return_code} before SSH became ready; see {log_path}"
                 )
             if self.is_ssh_ready(port, process=process):
+                try:
+                    self._ensure_watchdog(state)
+                except QemuError:
+                    self.stop_vm()
+                    raise
                 return state
             time.sleep(poll_interval_sec)
 
@@ -351,26 +476,172 @@ class QemuManager:
             f"Timed out waiting for QEMU SSH on port {port}; see {log_path}"
         )
 
-    def stop_vm(self) -> bool:
-        """Stop the tracked QEMU process and clear warm state."""
-        state = self._read_state()
+    @staticmethod
+    def _request_monitor_quit(port: int, timeout: float = 1.0) -> bool:
+        try:
+            with socket.create_connection(
+                ("127.0.0.1", port),
+                timeout=timeout,
+            ) as monitor:
+                monitor.settimeout(timeout)
+                try:
+                    monitor.recv(1024)
+                except socket.timeout:
+                    pass
+                monitor.sendall(b"quit\n")
+            return True
+        except OSError:
+            return False
+
+    @classmethod
+    def stop_state_vm(
+        cls,
+        state_path: str | Path,
+        expected_token: str | None = None,
+        timeout_sec: float = 5.0,
+    ) -> bool:
+        """Stop the tracked VM, refusing to act on a replaced VM state."""
+        path = Path(state_path).resolve()
+        try:
+            state = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return False
+        except (OSError, json.JSONDecodeError) as exc:
+            raise QemuError(f"Could not read VM state at {path}: {exc}") from exc
+
+        if not isinstance(state, dict):
+            raise QemuError(f"Invalid VM state in {path}")
+        if expected_token is not None and state.get("token") != expected_token:
+            return False
+
         pid = state.get("pid")
         stopped = False
-        if isinstance(pid, int) and self.is_pid_alive(pid):
-            try:
-                os.kill(pid, signal.SIGTERM)
-                stopped = True
-                for _ in range(20):
-                    if not self.is_pid_alive(pid):
-                        break
-                    time.sleep(0.1)
-                if self.is_pid_alive(pid):
-                    os.kill(pid, getattr(signal, "SIGKILL", signal.SIGTERM))
-            except (OSError, ProcessLookupError):
-                stopped = False
+        if not isinstance(pid, int) or isinstance(pid, bool):
+            raise QemuError(f"VM state in {path} has an invalid PID")
 
-        self.state_path.unlink(missing_ok=True)
+        manager = object.__new__(cls)
+        if manager.is_pid_alive(pid):
+            if not cls.is_qemu_process(pid, state.get("qemu")):
+                raise QemuError(
+                    f"Refusing to stop PID {pid}: it is not the tracked QEMU executable"
+                )
+            monitor_port = state.get("monitor_port")
+            if isinstance(monitor_port, int):
+                cls._request_monitor_quit(monitor_port)
+            deadline = time.monotonic() + timeout_sec
+            while time.monotonic() < deadline and manager.is_pid_alive(pid):
+                time.sleep(0.1)
+
+            if manager.is_pid_alive(pid):
+                if not cls.is_qemu_process(pid, state.get("qemu")):
+                    raise QemuError(
+                        f"Refusing to terminate PID {pid}: it is no longer QEMU"
+                    )
+                try:
+                    os.kill(pid, signal.SIGTERM)
+                except OSError as exc:
+                    raise QemuError(
+                        f"Could not stop QEMU process {pid}: {exc}"
+                    ) from exc
+                deadline = time.monotonic() + 2.0
+                while time.monotonic() < deadline and manager.is_pid_alive(pid):
+                    time.sleep(0.1)
+
+            if manager.is_pid_alive(pid):
+                raise QemuError(f"QEMU process {pid} did not stop")
+            stopped = True
+
+        path.unlink(missing_ok=True)
         return stopped
+
+    def stop_vm(self) -> bool:
+        """Stop the tracked QEMU process and clear warm state."""
+        return self.stop_state_vm(self.state_path)
+
+    def status(self) -> dict[str, Any]:
+        """Inspect the global VM state without requiring a project config."""
+        state = self._read_state()
+        pid = state.get("pid")
+        if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+            if self.state_path.exists():
+                self.state_path.unlink(missing_ok=True)
+            return {"status": "stopped"}
+
+        if not self.is_pid_alive(pid) or not self.is_qemu_process(
+            pid,
+            state.get("qemu"),
+        ):
+            self.state_path.unlink(missing_ok=True)
+            return {"status": "stopped"}
+
+        now = time.time()
+        started_at = state.get("started_at")
+        last_activity = state.get("last_activity")
+        return {
+            "status": "running",
+            "ssh_ready": (
+                isinstance(state.get("ssh_port"), int)
+                and self.is_ssh_ready(state["ssh_port"])
+            ),
+            "pid": pid,
+            "ssh_port": state.get("ssh_port"),
+            "arch": state.get("arch", "unknown"),
+            "uptime_sec": max(0, int(now - started_at))
+            if isinstance(started_at, (int, float))
+            else None,
+            "idle_sec": max(0, int(now - last_activity))
+            if isinstance(last_activity, (int, float))
+            else None,
+            "idle_timeout_min": state.get("idle_timeout_min", 20),
+        }
+
+    def touch_activity(self, token: str | None = None) -> bool:
+        """Refresh the VM activity timestamp if the state still matches."""
+        state = self._read_state()
+        if not state or (token is not None and state.get("token") != token):
+            return False
+        state["last_activity"] = time.time()
+        self._write_state(state)
+        return True
+
+    def _ensure_watchdog(self, state: dict[str, Any]) -> None:
+        timeout_min = state.get("idle_timeout_min", 20)
+        if not isinstance(timeout_min, (int, float)) or timeout_min <= 0:
+            return
+        watchdog_pid = state.get("watchdog_pid")
+        if isinstance(watchdog_pid, int) and self.is_pid_alive(watchdog_pid):
+            return
+
+        log_dir = Path.home() / ".qnx-box" / "logs"
+        log_dir.mkdir(parents=True, exist_ok=True)
+        watchdog_log = log_dir / "vm-watchdog.log"
+        command = [
+            sys.executable,
+            "-m",
+            "qnx_box.core.vm_watchdog",
+            str(self.state_path),
+            str(state["token"]),
+        ]
+        options: dict[str, Any] = {
+            "stdin": subprocess.DEVNULL,
+            "stdout": watchdog_log.open("a", encoding="utf-8"),
+            "stderr": subprocess.STDOUT,
+        }
+        if os.name == "nt":
+            options["creationflags"] = (
+                subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
+            )
+        else:
+            options["start_new_session"] = True
+        try:
+            watchdog = subprocess.Popen(command, **options)
+        except OSError as exc:
+            options["stdout"].close()
+            raise QemuError(f"Could not start VM idle watchdog: {exc}") from exc
+        options["stdout"].close()
+        state["watchdog_pid"] = watchdog.pid
+        state["watchdog_log"] = str(watchdog_log)
+        self._write_state(state)
 
     def ensure_vm(self) -> dict[str, Any]:
         """Ensure VM availability and return its warm-state information."""
