@@ -101,6 +101,7 @@ id_ed25519*
 *.swp
 *.swo
 *~
+.devcontainer/
 
 # ==========================================
 # Operating Systems (Windows, macOS, Linux)
