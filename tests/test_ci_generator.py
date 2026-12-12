@@ -37,9 +37,32 @@ run:
 
         self.assertIn("name: ci-test CI", workflow)
         self.assertIn("actions/checkout@v4", workflow)
+        self.assertIn("  push:\n  workflow_dispatch:", workflow)
+        self.assertIn("permissions:\n  contents: read", workflow)
+        self.assertNotIn("pull_request:", workflow)
+        self.assertIn(
+            "if: github.event_name == 'push' || "
+            "github.event_name == 'workflow_dispatch'",
+            workflow,
+        )
+        self.assertIn(
+            'runs-on: [self-hosted, "${{ github.actor }}"]',
+            workflow,
+        )
+        self.assertIn("timeout-minutes: 5", workflow)
+        self.assertIn(
+            "# For one shared runner, change runs-on to: [self-hosted]",
+            workflow,
+        )
+        self.assertIn(
+            "      - name: Install QNX-Box\n"
+            "        working-directory: ${{ github.workspace }}\n",
+            workflow,
+        )
         self.assertIn("python -m pip install -e .", workflow)
-        self.assertIn("qnx-box test --ci", workflow)
-        self.assertIn("QNX_BOX_TEST_CMD", workflow)
+        self.assertIn("run: qnx-box test\n", workflow)
+        self.assertNotIn("ubuntu-latest", workflow)
+        self.assertNotIn("QNX_BOX_TEST_CMD", workflow)
 
     def test_export_ci_writes_workflow_file(self):
         with tempfile.TemporaryDirectory() as temp_dir:

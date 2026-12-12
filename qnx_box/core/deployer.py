@@ -1,12 +1,16 @@
 """SFTP deployment and remote SSH target execution."""
 
+import os
 import shlex
 import socket
+import sys
 import time
 from pathlib import Path
-from typing import Iterable
+from typing import Callable, Iterable
 
 import paramiko
+
+from qnx_box.core.interactive import pump_interactive_channel
 
 
 class DeployError(RuntimeError):
@@ -156,8 +160,10 @@ class Deployer:
         self,
         remote_binary: str,
         args: Iterable[str] = (),
-        timeout_sec: float = 30.0,
+        timeout_sec: float | None = 30.0,
         remote_lib_dir: str | None = None,
+        interactive: bool = False,
+        on_activity: Callable[[], None] | None = None,
     ) -> dict[str, object]:
         """Execute a remote binary and capture stdout, stderr, and exit status."""
         if self.client is None:
@@ -176,13 +182,34 @@ class Deployer:
             _, stdout, stderr = self.client.exec_command(
                 command,
                 timeout=timeout_sec,
+                get_pty=interactive,
             )
             channel = stdout.channel
+            if interactive:
+                try:
+                    exit_status = pump_interactive_channel(
+                        channel,
+                        on_activity=on_activity,
+                        timeout_sec=timeout_sec,
+                    )
+                except TimeoutError as exc:
+                    raise DeployError(str(exc)) from exc
+                return {
+                    "exit_code": exit_status,
+                    "stdout": "",
+                    "stderr": "",
+                    "interactive": True,
+                }
             channel.settimeout(0.25)
 
             stdout_text: list[str] = []
             stderr_text: list[str] = []
-            deadline = time.monotonic() + timeout_sec
+            deadline = (
+                time.monotonic() + timeout_sec
+                if timeout_sec is not None
+                else None
+            )
+            last_heartbeat = time.monotonic()
             timed_out = False
 
             while True:
@@ -196,10 +223,14 @@ class Deployer:
                     )
                 if channel.exit_status_ready():
                     break
-                if time.monotonic() >= deadline:
+                if deadline is not None and time.monotonic() >= deadline:
                     timed_out = True
                     channel.close()
                     break
+                now = time.monotonic()
+                if on_activity is not None and now - last_heartbeat >= 10:
+                    on_activity()
+                    last_heartbeat = now
                 time.sleep(0.05)
 
             if timed_out:
@@ -217,7 +248,26 @@ class Deployer:
             "exit_code": exit_status,
             "stdout": output,
             "stderr": error_output,
+            "interactive": False,
         }
+
+    def shell(self, on_activity: Callable[[], None] | None = None) -> int:
+        """Open an interactive SSH shell on the QNX target."""
+        if self.client is None:
+            raise DeployError("Not connected to the QNX target")
+        if not hasattr(sys.stdin, "isatty") or not sys.stdin.isatty():
+            raise DeployError("qnx-box shell requires an interactive terminal")
+
+        try:
+            channel = self.client.invoke_shell(
+                term=os.environ.get("TERM", "vt100"),
+            )
+            return pump_interactive_channel(
+                channel,
+                on_activity=on_activity,
+            )
+        except (paramiko.SSHException, socket.timeout, OSError, TimeoutError) as exc:
+            raise DeployError(f"Interactive SSH shell failed: {exc}") from exc
 
     def retrieve(
         self,

@@ -5,7 +5,7 @@
 QNX-Box removes the manual setup friction of QNX SDP 8.0 development. Define your project once in `qnx.yaml`, and QNX-Box handles cross-compilation (natively on Windows/Linux or via a Docker build bridge on macOS), `.so` shared library bundling, QEMU VM lifecycle management, SSH/SFTP deployment, microsecond profiling, and GitHub Actions CI/CD.
 
 > **Project Status — Active development**  
-> The core repository structure, CLI entrypoint, Flask Control Studio UI, and endpoint skeletons are in place and runnable. Full QNX SDP 8.0 compilation, QEMU orchestration, `qnx-agent` telemetry, and sample workloads are currently under active development.
+> The Windows QNX SDP 8.0 build/run path and VM lifecycle commands are implemented and verified. Cross-platform compiler support, `qnx-agent` telemetry, complete Studio integration, and remaining sample workloads are still in development.
 
 ## Roadmap Task Status
 
@@ -24,9 +24,9 @@ Status is based on implementation and verification to date. See the [full roadma
 | ✅ **Done** | Implement the Windows QNX compiler driver. |
 | ✅ **Done** | Wire up `qnx-box init` and `qnx-box build`; verify a Windows QNX build. |
 | ✅ **Done** | Implement ELF dependency parsing and shared-library bundling. |
-| ✅ **Done** | Implement QEMU image lifecycle, port allocation, warm state, and CI teardown. |
+| ✅ **Done** | Implement QEMU lifecycle, status/stop/shell commands, idle auto-stop, and test cleanup. |
 | 🟡 **Partial** | Implement SSH/SFTP deployment, execution, output capture, and telemetry retrieval; `qnx-agent` integration remains unfinished. |
-| ✅ **Done** | Wire up `qnx-box run` and `qnx-box test --ci`; verify Windows execution. |
+| ✅ **Done** | Wire up `qnx-box run` and `qnx-box test`; verify Windows execution and automatic VM cleanup. |
 | ✅ **Done** | Implement `qnx_box/core/ci_generator.py` and `qnx-box export-ci`. |
 
 ### Cross-Platform Drivers & Target Agent
@@ -148,9 +148,9 @@ curl http://127.0.0.1:5050/api/status
 
 ---
 
-## Planned Workflow (`qnx.yaml`)
+## CLI Workflow (`qnx.yaml`)
 
-Once complete, running any QNX 8.0 project requires only a declarative `qnx.yaml` file at the project root:
+Run these commands from a QNX project directory containing `qnx.yaml`:
 
 ```yaml
 project:
@@ -159,6 +159,7 @@ project:
 target:
   arch: auto          # auto, x86_64, or aarch64le
   memory: 512M
+  idle_timeout_min: 20 # Stop an unused background VM after 20 minutes; 0 disables it
 
 build:
   cmd: cmake -B .qnx-box/build -DCMAKE_TOOLCHAIN_FILE=.qnx-box/qnx800.toolchain.cmake && cmake --build .qnx-box/build
@@ -167,14 +168,69 @@ build:
 run:
   cmd: ./my-qnx-app
   test_cmd: ./my-qnx-app --test
+  timeout_sec: 30       # Hard timeout for non-interactive `run`
+  test_timeout_sec: null # No test timeout unless explicitly configured
 ```
 
 ```bash
 qnx-box init        # Auto-detect CMake/Makefile/C and generate qnx.yaml
 qnx-box build       # Cross-compile with qcc and bundle .so libraries
 qnx-box run         # Deploy to QNX 8.0 QEMU and stream output + telemetry
-qnx-box test --ci   # Run automated tests in headless QEMU and return exit code
+qnx-box test        # Run tests in headless QEMU, then always stop the VM
+qnx-box status      # Show whether QEMU is running, with PID, SSH port, and uptime
+qnx-box shell       # Open an interactive SSH shell in the QNX VM
+qnx-box stop        # Stop the tracked VM and clear its state
+qnx-box export-ci   # Export CI workflow into qnx-ci.yml
 ```
+
+`qnx-box run` keeps QEMU running after the target program exits and prints its
+PID and forwarded SSH port. A run started in an interactive terminal forwards
+stdin and has no wall-clock timeout; non-interactive runs use `timeout_sec`
+(30 seconds by default). `qnx-box test` has no timeout by default; set
+`test_timeout_sec` to a positive number for an optional hard limit. The VM is
+stopped after the test finishes or reaches that configured limit. If a test
+hangs with no limit configured, stop the VM manually with `qnx-box stop`.
+
+The VM idle watchdog defaults to 20 minutes (`target.idle_timeout_min`); it
+warns before stopping an idle background VM. Set it to `0` to disable the
+watchdog. `qnx-box status` and `qnx-box stop` can be run outside the project
+directory; `run`, `test`, and `shell` use the current project's `qnx.yaml`.
+
+---
+
+## GitHub Actions CI
+
+The repository workflow separates fast Python checks from QNX testing:
+
+- **QNX/QEMU test:** self-hosted runner, on pushes and manual runs only.
+
+### Generate a workflow for your QNX project
+
+From the project directory containing `qnx.yaml`, run:
+
+```bash
+qnx-box export-ci
+```
+
+This creates `.github/workflows/qnx-ci.yml`. The generated workflow runs
+`qnx-box test` on a self-hosted runner labeled with the triggering GitHub
+username. It has a five-minute job timeout; a matching runner must be online
+for the job to start.
+
+### Set up a runner
+
+1. In your repository, open **Settings → Actions → Runners → New self-hosted runner**.
+2. Follow GitHub's setup instructions and add your GitHub username as a runner label.
+3. Ensure the runner service can access QNX SDP 8.0 and its license, QEMU on `PATH`,
+   and the QNX environment (`QNX_BASE`, `QNX_SDP_PATH`, or `QNX_TARGET`).
+
+To share one runner, change `runs-on` in the generated workflow to
+`[self-hosted]`. Restrict that runner to the intended repository.
+
+**Security:** Self-hosted jobs execute repository code on your machine. The
+username label routes jobs; it is not an access control. Protect branches that
+can trigger pushes, use a dedicated least-privilege runner, and keep unrelated
+credentials off it. QNX jobs do not run on pull requests.
 
 ---
 

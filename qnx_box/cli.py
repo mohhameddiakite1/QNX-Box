@@ -1,6 +1,7 @@
 """Command-line entrypoint for QNX-Box."""
 
 import argparse
+import sys
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -13,11 +14,11 @@ def build_parser() -> argparse.ArgumentParser:
     subparsers.add_parser("init", help="Initialize qnx.yaml")
     subparsers.add_parser("build", help="Cross-compile and bundle artifacts")
 
-    run_parser = subparsers.add_parser("run", help="Build, deploy, and run")
-    run_parser.add_argument("--ci", action="store_true")
-
-    test_parser = subparsers.add_parser("test", help="Run the project test command")
-    test_parser.add_argument("--ci", action="store_true")
+    subparsers.add_parser("run", help="Build, deploy, and run")
+    subparsers.add_parser("test", help="Run tests and stop QEMU afterward")
+    subparsers.add_parser("status", help="Inspect the QNX QEMU VM")
+    subparsers.add_parser("stop", help="Stop the tracked QNX QEMU VM")
+    subparsers.add_parser("shell", help="Open an interactive shell in QNX")
 
     subparsers.add_parser("export-ci", help="Generate GitHub Actions CI")
 
@@ -48,6 +49,44 @@ def main(argv: list[str] | None = None) -> int:
 
         create_app().run(host="127.0.0.1", port=args.port)
         return 0
+
+    if args.command == "status":
+        from qnx_box.core.qemu_manager import QemuError, QemuManager
+
+        try:
+            status = QemuManager(None).status()
+            if status["status"] == "stopped":
+                print("QEMU VM is stopped.")
+            else:
+                ssh_status = "ready" if status["ssh_ready"] else "not ready"
+                uptime = _format_duration(status["uptime_sec"])
+                idle = _format_duration(status["idle_sec"])
+                print(
+                    f"QEMU VM is running: PID {status['pid']}, "
+                    f"SSH port {status['ssh_port']} ({ssh_status}), "
+                    f"arch {status['arch']}, uptime {uptime}, idle {idle}."
+                )
+                timeout = status.get("idle_timeout_min", 20)
+                if timeout:
+                    print(
+                        f"Idle auto-stop is set to {timeout} minutes. "
+                        "View watchdog messages in ~/.qnx-box/logs/vm-watchdog.log."
+                    )
+            return 0
+        except QemuError as exc:
+            print(f"status: {exc}")
+            return 1
+
+    if args.command == "stop":
+        from qnx_box.core.qemu_manager import QemuError, QemuManager
+
+        try:
+            stopped = QemuManager(None).stop_vm()
+            print("QEMU VM stopped." if stopped else "No running tracked QEMU VM.")
+            return 0
+        except QemuError as exc:
+            print(f"stop: {exc}")
+            return 1
 
     if args.command == "build":
         from qnx_box.core.build import BuildError, build_project
@@ -80,17 +119,52 @@ def main(argv: list[str] | None = None) -> int:
 
         try:
             operation = run_project if args.command == "run" else test_project
-            result = operation(".", ci=args.ci)
+            result = operation(".")
             if result["stderr"]:
                 print(result["stderr"], end="")
-            if result["stdout"]:
+            if result["stdout"] and not result.get("interactive", False):
                 print(result["stdout"], end="")
             if result["telemetry"] is not None:
                 print(f"Telemetry: {result['telemetry']}")
+            if args.command == "run" and result.get("vm"):
+                vm = result["vm"]
+                print(
+                    f"QEMU VM remains running in the background "
+                    f"(PID {vm['pid']}, forwarded SSH port {vm['ssh_port']}). "
+                    "Stop it with `qnx-box stop`."
+                )
+            elif args.command == "test":
+                print("QEMU VM stopped after test.")
             return int(result["exit_code"])
         except RunError as exc:
             print(f"{args.command}: {exc}")
             return 1
+
+    if args.command == "shell":
+        from qnx_box.core.deployer import Deployer, DeployError
+        from qnx_box.core.qemu_manager import QemuError, QemuManager
+
+        if not sys.stdin.isatty():
+            print("shell: qnx-box shell requires an interactive terminal")
+            return 1
+
+        manager = None
+        deployer = None
+        try:
+            manager = QemuManager(".")
+            vm = manager.ensure_vm()
+            token = str(vm.get("token", ""))
+            deployer = Deployer(ssh_port=int(vm["ssh_port"]))
+            deployer.connect()
+            return deployer.shell(
+                on_activity=lambda: manager.touch_activity(token)
+            )
+        except (DeployError, QemuError) as exc:
+            print(f"shell: {exc}")
+            return 1
+        finally:
+            if deployer is not None:
+                deployer.close()
 
     if args.command == "export-ci":
         from qnx_box.core.ci_generator import export_ci
@@ -105,3 +179,15 @@ def main(argv: list[str] | None = None) -> int:
             return 1
     print(f"{args.command}: not implemented")
     return 0
+
+
+def _format_duration(seconds: int | None) -> str:
+    if seconds is None:
+        return "unknown"
+    hours, remainder = divmod(seconds, 3600)
+    minutes, seconds = divmod(remainder, 60)
+    if hours:
+        return f"{hours}h {minutes}m"
+    if minutes:
+        return f"{minutes}m {seconds}s"
+    return f"{seconds}s"
