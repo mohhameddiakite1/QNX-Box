@@ -4,7 +4,7 @@
 
 | Component | Path | Owner | What It Does | Why It's Needed |
 | :--- | :--- | :--- | :--- | :--- |
-| **CLI Entrypoint** | `setup.py`, `qnx_box/cli.py` | MD | Installs the `qnx-box` command and provides (`init`, `build`, `run`, `test`, `export-ci`, `studio`). | Lets developers and GitHub Actions run QNX workflows with one command. |
+| **CLI Entrypoint** | `setup.py`, `qnx_box/cli.py` | MD | Installs the `qnx-box` command and provides `init`, `build`, `run`, `test`, `status`, `stop`, `shell`, `export-ci`, and `studio`. | Lets developers and GitHub Actions run and manage QNX workflows with one command. |
 | **Config & Toolchain Discovery** | `qnx_box/core/config.py` | MD | Parses `qnx.yaml`, finds QNX SDP 8.0 on the machine, and generates `qnx800.toolchain.cmake`. | Eliminates manual environment variable setup and CMake cross-compile config. |
 | **Cross-Platform Compilers** | `qnx_box/core/compilers/` | MD | Runs `qcc` natively on Windows/Linux or via a Docker container on macOS. | Lets Windows, Linux, and Mac teammates build the exact same project seamlessly. |
 | **ELF `.so` Bundler** | `qnx_box/core/bundler.py` | MD | Scans compiled QNX binaries (`nto*-readelf`) and copies required `.so` libraries. | Prevents *"error loading shared libraries"* crashes when running apps on QNX. |

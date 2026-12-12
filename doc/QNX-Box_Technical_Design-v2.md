@@ -63,7 +63,7 @@
 
 | Layer | Technology / Library | Purpose |
 | :--- | :--- | :--- |
-| **CLI Entrypoint** | Python 3.11+, `argparse`, `PyYAML` (`requirements.txt`) | Cross-platform terminal commands (`init`, `build`, `run`, `test`, `export-ci`, `studio`) |
+| **CLI Entrypoint** | Python 3.11+, `argparse`, `PyYAML` (`requirements.txt`) | Cross-platform commands (`init`, `build`, `run`, `test`, `status`, `stop`, `shell`, `export-ci`, `studio`) |
 | **Web Server & Streaming** | `Flask`, Server-Sent Events (`text/event-stream`) | Serves `studio-ui/`, exposes REST endpoints, and streams live build/QNX logs |
 | **Host Build Drivers** | `subprocess`, CMake, Ninja, Docker SDK | Invokes native Windows/Linux `qnxsdp-env` or, when implemented, a macOS Docker SDP build container |
 | **ELF & Dependency Tools** | QNX SDP 8.0 `nto*-readelf`, `qcc`, `mkqnximage` | Cross-compilation, `.so` dependency resolution, and QEMU system image generation |
@@ -85,6 +85,7 @@ target:
   arch: auto              # "auto" (matches host), "x86_64", or "aarch64le"
   cpus: 2                 # Maps to -smp <cpus>
   memory: 1G              # Maps to -m <memory>
+  idle_timeout_min: 20    # Stop an idle background VM after 20 minutes; 0 disables watchdog
   extra_qemu_args: []     # Optional escape hatch for extra QEMU flags (e.g., ["-device", "usb-mouse"])
   image_path: ""          # Optional: path to existing QNX 8.0 QEMU VM image/dir.
                           # If empty, QNX-Box auto-generates & caches via mkqnximage.
@@ -101,6 +102,7 @@ run:
   cmd: ./my-qnx-app
   test_cmd: ./my-qnx-app --test
   timeout_sec: 30
+  test_timeout_sec: null  # Optional hard test limit; null means no limit
   max_latency_us: 0       # Optional real-time threshold in microseconds (0 = disabled)
 ```
 
@@ -172,8 +174,9 @@ qnx-box/
 
 4. **`qemu_manager.py` (Hybrid Image & Warm VM Lifecycle):**
    * **Image Resolution:** Uses `target.image_path` if specified in `qnx.yaml`; otherwise checks `~/.qnx-box/images/{arch}/` and invokes `mkqnximage --type=qemu --arch={arch}` if not cached.
-   * **Warm VM State (`~/.qnx-box/state.json`):** Stores `{"pid": 18420, "ssh_port": 54122, "arch": "x86_64", "image": "..."}`. On `run`, checks if the PID is alive and SSH responds; if so, reuses the running VM in <1 second. Otherwise allocates a free local TCP port (`socket.bind(('', 0))`), launches QEMU headlessly with `-netdev user,id=net0,hostfwd=tcp::{port}-:22`, and polls SSH until ready.
-   * **Test Cleanup:** `qnx-box test` always stops its QEMU process after execution; the hidden `--ci` option is retained only for compatibility.
+   * **Warm VM State (`~/.qnx-box/state.json`):** Tracks the QEMU PID, executable identity, forwarded SSH and monitor ports, architecture, start/activity timestamps, idle timeout, and watchdog token. `run` reuses a live tracked VM; otherwise it starts QEMU and polls SSH until ready. The `status` and `stop` commands inspect and control this tracked VM.
+   * **Idle Watchdog:** Background VMs default to a 20-minute idle timeout (`target.idle_timeout_min`); set it to `0` to disable. The watchdog warns before stopping an idle VM.
+   * **Run/Test Lifecycle:** `qnx-box run` leaves the VM running. Interactive runs forward terminal input and have no wall-clock timeout; non-interactive runs use `run.timeout_sec`. `qnx-box test` stops the VM after execution and has no timeout by default; `run.test_timeout_sec` optionally sets a hard maximum.
 
 5. **`deployer.py` (SFTP Sync & `qnx-agent` Execution):**
    * Connects via `paramiko` to `127.0.0.1:{ssh_port}` (`qnxuser` / `qnxuser`).
@@ -217,8 +220,11 @@ Compiled with QNX `qcc` for both `x86_64` and `aarch64le`, `qnx-agent` supports 
 Install the CLI from the repository root with `python -m pip install -e .`; then run these commands from a QNX project directory:
 * `qnx-box init` — Detects project type (`CMake`, `Makefile`, C/C++) and generates `qnx.yaml` (+ `.qnx-box/qnx800.toolchain.cmake`).
 * `qnx-box build` — Compiles the project for the target architecture and bundles `.so` dependencies.
-* `qnx-box run` — Builds (if needed), boots/reuses QEMU, deploys artifacts + `qnx-agent`, executes `run.cmd`, and prints output + telemetry.
-* `qnx-box test` — Runs `test_cmd` inside QNX 8.0, exits with the target binary's exit code (`0` or non-zero), and always stops and cleans up QEMU. `--ci` remains a hidden compatibility alias.
+* `qnx-box run` — Builds (if needed), boots/reuses QEMU, deploys the artifact, executes `run.cmd`, and leaves the VM running. Interactive terminal runs forward stdin and do not time out; non-interactive runs use `run.timeout_sec` (30 seconds by default). Prints the VM PID, forwarded SSH port, and stop instruction.
+* `qnx-box test` — Runs `test_cmd`, returns its exit code, and always stops the VM after it exits. No timeout is applied by default; set `run.test_timeout_sec` to a positive number for an optional hard limit.
+* `qnx-box status` — Reports whether the tracked VM is running, including PID, SSH port/readiness, architecture, uptime, and idle time. Does not require a project directory.
+* `qnx-box stop` — Gracefully stops the tracked VM and removes its state. Does not require a project directory.
+* `qnx-box shell` — Starts or reuses the project's VM and opens an interactive SSH shell for live QNX diagnostics. Ctrl+C exits the local shell cleanly; the VM remains available until stopped or idle auto-stop occurs.
 * `qnx-box export-ci` — Writes a self-hosted GitHub Actions workflow that runs the QNX QEMU test on pushes or manual dispatch. The generated workflow uses a runner labeled with the triggering GitHub username and has a five-minute timeout.
 
 The repository's own workflow separates hosted Python unit tests from the QNX
