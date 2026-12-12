@@ -10,9 +10,9 @@
  * Test mode   : "./app --test" feeds a fixed table of expressions to the
  *               same evaluator used by the interactive loop and exits 0
  *               only if every case behaves as expected. This is the
- *               non-interactive CI path: "qnx-box run" deploys over SSH
- *               without stdin, so the interactive loop would block on
- *               fgets(); CI verification goes through "qnx-box test".
+ *               non-interactive CI path: "qnx-box run" closes remote stdin,
+ *               so the interactive loop sees EOF and exits; CI verification
+ *               goes through "qnx-box test".
  *
  * Libc only ON PURPOSE: the generated single-file build links no libm,
  * and QNX's libc does not provide fmod()/fabs() (link error verified on

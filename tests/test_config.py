@@ -354,8 +354,9 @@ run:
         fake_stdout.channel = fake_channel
         fake_stderr = unittest.mock.MagicMock()
         fake_client = unittest.mock.MagicMock()
+        fake_stdin = unittest.mock.MagicMock()
         fake_client.exec_command.return_value = (
-            unittest.mock.MagicMock(),
+            fake_stdin,
             fake_stdout,
             fake_stderr,
         )
@@ -377,6 +378,7 @@ run:
         )
         self.assertEqual(result["exit_code"], 17)
         self.assertEqual(result["stdout"], "hello\n")
+        fake_stdin.close.assert_called_once_with()
         command = fake_client.exec_command.call_args.args[0]
         self.assertIn("LD_LIBRARY_PATH=", command)
         self.assertIn("/home/qnxuser/qnx-box/app", command)

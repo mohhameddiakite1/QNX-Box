@@ -194,7 +194,8 @@ class VmLifecycleTests(unittest.TestCase):
         channel = MagicMock()
         stdout = MagicMock()
         stdout.channel = channel
-        deployer.client.exec_command.return_value = (MagicMock(), stdout, MagicMock())
+        stdin = MagicMock()
+        deployer.client.exec_command.return_value = (stdin, stdout, MagicMock())
         with patch(
             "qnx_box.core.deployer.pump_interactive_channel",
             return_value=0,
@@ -211,6 +212,7 @@ class VmLifecycleTests(unittest.TestCase):
             timeout=None,
             get_pty=True,
         )
+        stdin.close.assert_not_called()
 
     def test_shell_opens_interactive_ssh_session(self):
         deployer = Deployer(2222)
