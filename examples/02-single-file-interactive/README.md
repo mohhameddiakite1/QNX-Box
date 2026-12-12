@@ -11,11 +11,10 @@ qnx-box test        # non-interactive verification, then stops QEMU
 ```
 
 Interactive use needs a real terminal on the target (type `2 + 3`,
-`help`, `quit`). Note: `qnx-box run` deploys over SSH **without stdin**,
-so the interactive loop would wait on `fgets()` until `run.timeout_sec`
-expires. That is expected for this example; automated verification goes
-through `qnx-box test`, whose `--test` mode feeds a fixed case table to
-the same evaluator as the interactive loop.
+`help`, `quit`). `qnx-box run` executes without forwarding stdin and closes
+the remote input stream, so this program sees EOF and exits. Use the Studio
+**Shell** control to interact with the deployed program manually, or use
+`qnx-box test` to run the fixed self-test case table.
 
 The code deliberately uses **libc only**: the generated single-file
 build does not link libm, and on QNX `fmod()`/`fabs()` are not in libc

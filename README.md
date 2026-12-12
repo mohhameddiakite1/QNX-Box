@@ -147,6 +147,12 @@ Open **<http://127.0.0.1:5050>** in your browser to view the Control Studio dash
 curl http://127.0.0.1:5050/api/status
 ```
 
+The Studio provides **Init**, **Build**, **Run**, and **Test** actions, live QEMU
+status and a **Stop** control. Use **Shell** to open a browser-based SSH session
+to the QNX target; enter a command and press **Send**, then close the shell
+without stopping the VM when finished. The **Status** button refreshes the
+display immediately (it also refreshes automatically).
+
 ---
 
 ## CLI Workflow (`qnx.yaml`)

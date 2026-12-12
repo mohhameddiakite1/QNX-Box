@@ -1,4 +1,4 @@
-name: 01-hello-qnx CI
+name: 02-single-file-interactive CI
 
 on:
   push:
@@ -15,7 +15,7 @@ jobs:
     timeout-minutes: 5
     defaults:
       run:
-        working-directory: examples/01-hello-qnx
+        working-directory: examples/02-single-file-interactive
 
     steps:
       - name: Checkout repository

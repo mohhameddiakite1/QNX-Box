@@ -242,10 +242,15 @@ least-privilege machine because workflow code executes on the runner.
 | Endpoint | Method | Request Body | Response JSON |
 | :--- | :--- | :--- | :--- |
 | `/` | `GET` | — | Serves `studio-ui/index.html` |
-| `/api/status` | `GET` | — | `{"host_os": "Windows", "arch": "x86_64", "sdp_found": true, "qemu_running": true, "ssh_port": 54122}` |
+| `/api/status` | `GET` | — | Host/SDP status and live QEMU state, including SSH readiness, PID, uptime, and idle time |
 | `/api/project` | `GET` | — | Returns parsed `qnx.yaml` configuration and detected project files |
 | `/api/build` | `POST` | `{"arch": "x86_64"}` | `{"success": true, "artifact": "...", "bundled_libs": ["libsocket.so.4"], "build_ms": 620}` |
 | `/api/run` | `POST` | `{"mode": "run"}` *(or `"test"`)* | `{"success": true, "exit_code": 0, "telemetry": {"exec_time_us": 384, "processes": [...]}}` |
+| `/api/stop` | `POST` | — | Stops the tracked QEMU VM and closes any active Studio shell |
+| `/api/shell` | `POST` | — | Opens a browser SSH shell and returns a session ID |
+| `/api/shell/<id>/output` | `GET` | — | Reads available shell output and reports whether the session is active |
+| `/api/shell/<id>/input` | `POST` | `{"data": "uname\\n"}` | Sends up to 4096 characters to the shell |
+| `/api/shell/<id>/close` | `POST` | — | Closes the SSH shell without stopping QEMU |
 | `/api/stats` | `GET` | — | Runs `qnx-agent --stats` on active QEMU VM and returns live QNX `/proc` JSON |
 | `/api/export-ci` | `POST` | `{"write_file": true}` | `{"yaml": "name: QNX 8.0 CI...", "path": ".github/workflows/qnx-ci.yml"}` |
 | `/api/logs/stream` | `GET` | — | Server-Sent Events (`text/event-stream`) pushing real-time build & QNX `stdout` lines |
