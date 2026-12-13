@@ -20,6 +20,7 @@ from qnx_box.core.build import _prepare_build_command
 from qnx_box.core.qemu_manager import QemuError, QemuManager
 from qnx_box.core.deployer import Deployer, DeployError
 from qnx_box.core.orchestrator import run_project, test_project
+from qnx_box.core.target_agent import TargetAgentError, find_target_agent
 
 
 class ConfigTests(unittest.TestCase):
@@ -53,6 +54,9 @@ run:
     def test_run_project_preserves_target_exit_code(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             project = self._make_run_project(temp_dir)
+            agent = project / "target-agent" / "bin" / "qnx-agent"
+            agent.parent.mkdir(parents=True)
+            agent.write_bytes(b"agent")
             build_result = {
                 "artifact": str(project / "app"),
                 "bundle_dir": str(project / ".qnx-box" / "bundle" / "lib"),
@@ -68,6 +72,7 @@ run:
             fake_deployer.deploy.return_value = {
                 "remote_dir": "/home/qnxuser/qnx-box",
                 "remote_binary": "/home/qnxuser/qnx-box/app",
+                "remote_agent": "/home/qnxuser/qnx-box/qnx-agent",
                 "remote_lib_dir": "/home/qnxuser/qnx-box/lib",
             }
             fake_deployer.execute.return_value = {
@@ -96,8 +101,85 @@ run:
             self.assertEqual(result["exit_code"], 17)
             self.assertFalse(result["success"])
             self.assertEqual(result["stdout"], "run output")
+            fake_deployer.execute.assert_called_once()
+            self.assertEqual(
+                fake_deployer.execute.call_args.kwargs["remote_agent"],
+                "/home/qnxuser/qnx-box/qnx-agent",
+            )
             fake_deployer.close.assert_called_once()
             fake_manager.stop_vm.assert_not_called()
+
+    def test_target_agent_discovery_uses_architecture_specific_filename(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project = Path(temp_dir)
+            arm_agent = project / "target-agent" / "bin" / "qnx-agent-aarch64le"
+            arm_agent.parent.mkdir(parents=True)
+            arm_agent.write_bytes(b"agent")
+
+            self.assertEqual(
+                find_target_agent(project, "aarch64le"),
+                arm_agent.resolve(),
+            )
+            self.assertIsNone(find_target_agent(project, "x86_64"))
+
+    def test_run_continues_without_agent_and_does_not_read_old_telemetry(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project = self._make_run_project(temp_dir)
+            build_result = {
+                "artifact": str(project / "app"),
+                "bundle_dir": str(project / ".qnx-box" / "bundle" / "lib"),
+                "bundled_libraries": [],
+                "sdp": str(project / "sdp"),
+            }
+            fake_manager = unittest.mock.MagicMock()
+            fake_manager.ensure_vm.return_value = {"ssh_port": 2222}
+            fake_deployer = unittest.mock.MagicMock()
+            fake_deployer.deploy.return_value = {
+                "remote_dir": "/home/qnxuser/qnx-box",
+                "remote_binary": "/home/qnxuser/qnx-box/app",
+                "remote_agent": "",
+                "remote_lib_dir": "/home/qnxuser/qnx-box/lib",
+            }
+            fake_deployer.execute.return_value = {
+                "exit_code": 0,
+                "stdout": "app succeeded",
+                "stderr": "",
+            }
+
+            with (
+                patch(
+                    "qnx_box.core.orchestrator.build_project",
+                    return_value=build_result,
+                ),
+                patch(
+                    "qnx_box.core.orchestrator.QemuManager",
+                    return_value=fake_manager,
+                ),
+                patch(
+                    "qnx_box.core.orchestrator.Deployer",
+                    return_value=fake_deployer,
+                ),
+                patch(
+                    "qnx_box.core.orchestrator.ensure_target_agent",
+                    side_effect=TargetAgentError("qcc variant unavailable"),
+                ),
+            ):
+                result = run_project(project)
+
+            self.assertTrue(result["success"])
+            self.assertEqual(result["stdout"], "app succeeded")
+            self.assertIsNone(result["telemetry"])
+            self.assertIn("qcc variant unavailable", result["telemetry_warning"])
+            self.assertIn("running the application directly", result["telemetry_warning"])
+            fake_deployer.deploy.assert_called_once_with(
+                artifact_path=build_result["artifact"],
+                bundle_dir=build_result["bundle_dir"],
+                agent_path=None,
+            )
+            fake_deployer.retrieve.assert_not_called()
+            self.assertIsNone(
+                fake_deployer.execute.call_args.kwargs["remote_agent"]
+            )
 
     def test_run_cli_prints_target_output_once(self):
         result = {
@@ -114,7 +196,26 @@ run:
 
         print_mock.assert_called_once_with(result["stdout"], end="")
 
-    def test_test_project_stops_vm_in_ci_mode(self):
+    def test_run_cli_reports_missing_telemetry_reason(self):
+        result = {
+            "exit_code": 0,
+            "stdout": "app succeeded\n",
+            "stderr": "",
+            "telemetry": None,
+            "telemetry_warning": (
+                "Telemetry unavailable: qcc variant unavailable; "
+                "running the application directly."
+            ),
+        }
+        with (
+            patch("qnx_box.core.orchestrator.run_project", return_value=result),
+            patch("builtins.print") as print_mock,
+        ):
+            self.assertEqual(main(["run"]), 0)
+
+        print_mock.assert_any_call(result["telemetry_warning"])
+
+    def test_test_project_stops_vm_without_ci_flag(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             project = self._make_run_project(temp_dir)
             build_result = {
@@ -155,11 +256,151 @@ run:
                     return_value=fake_deployer,
                 ),
             ):
-                result = test_project(project, ci=True)
+                result = test_project(project)
 
             self.assertTrue(result["success"])
             fake_manager.stop_vm.assert_called_once()
             fake_deployer.close.assert_called_once()
+            self.assertIsNone(
+                fake_deployer.execute.call_args.kwargs["timeout_sec"]
+            )
+
+    def test_test_project_uses_configured_hard_timeout(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project = self._make_run_project(temp_dir)
+            config_path = project / "qnx.yaml"
+            config_path.write_text(
+                config_path.read_text(encoding="utf-8")
+                + "\n  test_timeout_sec: 90\n",
+                encoding="utf-8",
+            )
+            build_result = {
+                "artifact": str(project / "app"),
+                "bundle_dir": str(project / ".qnx-box" / "bundle" / "lib"),
+                "bundled_libraries": [],
+            }
+            fake_manager = unittest.mock.MagicMock()
+            fake_manager.ensure_vm.return_value = {"ssh_port": 2222}
+            fake_deployer = unittest.mock.MagicMock()
+            fake_deployer.deploy.return_value = {
+                "remote_dir": "/home/qnxuser/qnx-box",
+                "remote_binary": "/home/qnxuser/qnx-box/app",
+                "remote_lib_dir": "/home/qnxuser/qnx-box/lib",
+            }
+            fake_deployer.execute.return_value = {
+                "exit_code": 0,
+                "stdout": "",
+                "stderr": "",
+            }
+            fake_deployer.retrieve.return_value = False
+
+            with (
+                patch(
+                    "qnx_box.core.orchestrator.build_project",
+                    return_value=build_result,
+                ),
+                patch(
+                    "qnx_box.core.orchestrator.QemuManager",
+                    return_value=fake_manager,
+                ),
+                patch(
+                    "qnx_box.core.orchestrator.Deployer",
+                    return_value=fake_deployer,
+                ),
+            ):
+                test_project(project)
+
+            self.assertEqual(
+                fake_deployer.execute.call_args.kwargs["timeout_sec"],
+                90.0,
+            )
+
+    def test_run_project_disables_timeout_for_interactive_execution(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project = self._make_run_project(temp_dir)
+            build_result = {
+                "artifact": str(project / "app"),
+                "bundle_dir": str(project / ".qnx-box" / "bundle" / "lib"),
+                "bundled_libraries": [],
+            }
+            fake_manager = unittest.mock.MagicMock()
+            fake_manager.ensure_vm.return_value = {"ssh_port": 2222}
+            fake_deployer = unittest.mock.MagicMock()
+            fake_deployer.deploy.return_value = {
+                "remote_dir": "/home/qnxuser/qnx-box",
+                "remote_binary": "/home/qnxuser/qnx-box/app",
+                "remote_lib_dir": "/home/qnxuser/qnx-box/lib",
+            }
+            fake_deployer.execute.return_value = {
+                "exit_code": 0,
+                "stdout": "",
+                "stderr": "",
+                "interactive": True,
+            }
+            fake_deployer.retrieve.return_value = False
+
+            with (
+                patch(
+                    "qnx_box.core.orchestrator.build_project",
+                    return_value=build_result,
+                ),
+                patch(
+                    "qnx_box.core.orchestrator.QemuManager",
+                    return_value=fake_manager,
+                ),
+                patch(
+                    "qnx_box.core.orchestrator.Deployer",
+                    return_value=fake_deployer,
+                ),
+            ):
+                run_project(project, interactive=True)
+
+            self.assertIsNone(
+                fake_deployer.execute.call_args.kwargs["timeout_sec"]
+            )
+
+    def test_test_project_stops_vm_if_deployer_close_fails(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project = self._make_run_project(temp_dir)
+            build_result = {
+                "artifact": str(project / "app"),
+                "bundle_dir": str(project / ".qnx-box" / "bundle" / "lib"),
+                "bundled_libraries": [],
+            }
+            fake_manager = unittest.mock.MagicMock()
+            fake_manager.ensure_vm.return_value = {"ssh_port": 2222}
+            fake_deployer = unittest.mock.MagicMock()
+            fake_deployer.close.side_effect = RuntimeError("close failed")
+            fake_deployer.deploy.return_value = {
+                "remote_dir": "/home/qnxuser/qnx-box",
+                "remote_binary": "/home/qnxuser/qnx-box/app",
+                "remote_lib_dir": "/home/qnxuser/qnx-box/lib",
+            }
+            fake_deployer.execute.return_value = {
+                "exit_code": 0,
+                "stdout": "",
+                "stderr": "",
+            }
+            fake_deployer.retrieve.return_value = False
+
+            with (
+                patch(
+                    "qnx_box.core.orchestrator.build_project",
+                    return_value=build_result,
+                ),
+                patch(
+                    "qnx_box.core.orchestrator.QemuManager",
+                    return_value=fake_manager,
+                ),
+                patch(
+                    "qnx_box.core.orchestrator.Deployer",
+                    return_value=fake_deployer,
+                ),
+                self.assertRaisesRegex(RuntimeError, "close failed"),
+            ):
+                test_project(project)
+
+            fake_manager.stop_vm.assert_called_once()
 
     def test_deployer_rejects_missing_artifact(self):
         deployer = Deployer(2222)
@@ -214,8 +455,9 @@ run:
         fake_stdout.channel = fake_channel
         fake_stderr = unittest.mock.MagicMock()
         fake_client = unittest.mock.MagicMock()
+        fake_stdin = unittest.mock.MagicMock()
         fake_client.exec_command.return_value = (
-            unittest.mock.MagicMock(),
+            fake_stdin,
             fake_stdout,
             fake_stderr,
         )
@@ -226,14 +468,57 @@ run:
             result = deployer.execute(
                 "/home/qnxuser/qnx-box/app",
                 remote_lib_dir="/home/qnxuser/qnx-box/lib",
+                timeout_sec=None,
             )
 
         print_mock.assert_not_called()
+        fake_client.exec_command.assert_called_once_with(
+            unittest.mock.ANY,
+            timeout=None,
+            get_pty=False,
+        )
         self.assertEqual(result["exit_code"], 17)
         self.assertEqual(result["stdout"], "hello\n")
+        fake_stdin.close.assert_called_once_with()
         command = fake_client.exec_command.call_args.args[0]
         self.assertIn("LD_LIBRARY_PATH=", command)
         self.assertIn("/home/qnxuser/qnx-box/app", command)
+
+    def test_deployer_wraps_binary_and_removes_stale_telemetry(self):
+        fake_channel = unittest.mock.MagicMock()
+        fake_channel.recv_ready.return_value = False
+        fake_channel.recv_stderr_ready.return_value = False
+        fake_channel.exit_status_ready.return_value = True
+        fake_channel.recv_exit_status.return_value = 0
+        fake_stdout = unittest.mock.MagicMock()
+        fake_stdout.channel = fake_channel
+        fake_stdin = unittest.mock.MagicMock()
+        fake_client = unittest.mock.MagicMock()
+        fake_client.exec_command.return_value = (
+            fake_stdin,
+            fake_stdout,
+            unittest.mock.MagicMock(),
+        )
+        fake_sftp = unittest.mock.MagicMock()
+
+        deployer = Deployer(2222)
+        deployer.client = fake_client
+        deployer.sftp = fake_sftp
+        result = deployer.execute(
+            "/home/qnxuser/qnx-box/app",
+            args=("--message", "hello world"),
+            remote_lib_dir="/home/qnxuser/qnx-box/lib",
+            remote_agent="/home/qnxuser/qnx-box/qnx-agent",
+        )
+
+        self.assertEqual(result["exit_code"], 0)
+        fake_sftp.remove.assert_called_once_with(
+            "/home/qnxuser/qnx-box/telemetry.json",
+        )
+        command = fake_client.exec_command.call_args.args[0]
+        self.assertIn("/home/qnxuser/qnx-box/qnx-agent --exec", command)
+        self.assertIn("/home/qnxuser/qnx-box/app --message 'hello world'", command)
+        self.assertIn("LD_LIBRARY_PATH=", command)
 
     def _make_qemu_project(self, temp_dir: str) -> Path:
         project = Path(temp_dir)
@@ -334,7 +619,11 @@ run:
                         Path(temp_dir) / "ifs.bin",
                     ),
                 ),
-                patch.object(manager, "allocate_port", return_value=23456),
+                patch.object(
+                    manager,
+                    "allocate_port",
+                    side_effect=[23456, 23457],
+                ),
                 patch.object(manager, "is_ssh_ready") as is_ssh_ready,
                 patch("qnx_box.core.qemu_manager.shutil.which", return_value="qemu.exe"),
                 patch("qnx_box.core.qemu_manager.subprocess.Popen", return_value=process),
@@ -475,6 +764,7 @@ run:
             with (
                 patch.object(manager, "is_pid_alive", return_value=True),
                 patch.object(manager, "is_ssh_ready", return_value=True),
+                patch.object(manager, "_ensure_watchdog"),
                 patch("qnx_box.core.qemu_manager.subprocess.Popen") as popen,
             ):
                 state = manager.start_vm()
@@ -495,9 +785,14 @@ run:
                     "resolve_image",
                     return_value=(Path(temp_dir) / "disk.vmdk", Path(temp_dir) / "ifs.bin"),
                 ),
-                patch.object(manager, "allocate_port", return_value=23456),
+                patch.object(
+                    manager,
+                    "allocate_port",
+                    side_effect=[23456, 23457],
+                ),
                 patch.object(manager, "is_pid_alive", return_value=True),
                 patch.object(manager, "is_ssh_ready", return_value=True),
+                patch.object(manager, "_ensure_watchdog"),
                 patch("qnx_box.core.qemu_manager.shutil.which", return_value="qemu.exe"),
                 patch("qnx_box.core.qemu_manager.subprocess.Popen", return_value=fake_process) as popen,
                 patch("qnx_box.core.qemu_manager.Path.home", return_value=Path(temp_dir)),
@@ -512,11 +807,15 @@ run:
             self.assertTrue(
                 any(
                     argument.startswith("file:")
-                    and argument.endswith("qemu_serial.log")
+                    and Path(argument[5:]).name.startswith("qemu_serial-")
+                    and argument.endswith(".log")
                     for argument in command
                 )
             )
-            self.assertEqual(command[command.index("-monitor") + 1], "none")
+            self.assertIn(
+                "tcp:127.0.0.1:23457,server=on,wait=off",
+                command[command.index("-monitor") + 1],
+            )
             self.assertNotEqual(
                 popen.call_args.kwargs["stdout"],
                 subprocess.PIPE,
@@ -528,6 +827,76 @@ run:
             self.assertEqual(
                 popen.call_args.kwargs["stderr"],
                 subprocess.STDOUT,
+            )
+
+    def test_aarch64_qemu_launch_uses_virt_machine_and_devices(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project = self._make_qemu_project(temp_dir)
+            config_path = project / "qnx.yaml"
+            config_path.write_text(
+                config_path.read_text(encoding="utf-8").replace(
+                    "arch: x86_64",
+                    "arch: aarch64le",
+                ),
+                encoding="utf-8",
+            )
+            manager = QemuManager(project, Path(temp_dir) / "state.json")
+            fake_process = unittest.mock.MagicMock()
+            fake_process.pid = 456
+            fake_process.poll.return_value = None
+            with (
+                patch.object(manager, "reuse_or_clear_state", return_value=None),
+                patch.object(
+                    manager,
+                    "resolve_image",
+                    return_value=(
+                        Path(temp_dir) / "disk.vmdk",
+                        Path(temp_dir) / "ifs.bin",
+                    ),
+                ),
+                patch.object(
+                    manager,
+                    "allocate_port",
+                    side_effect=[23456, 23457],
+                ),
+                patch.object(manager, "is_ssh_ready", return_value=True),
+                patch.object(manager, "_ensure_watchdog"),
+                patch(
+                    "qnx_box.core.qemu_manager.shutil.which",
+                    return_value="qemu.exe",
+                ),
+                patch(
+                    "qnx_box.core.qemu_manager.subprocess.Popen",
+                    return_value=fake_process,
+                ) as popen,
+                patch(
+                    "qnx_box.core.qemu_manager.Path.home",
+                    return_value=Path(temp_dir),
+                ),
+            ):
+                manager.start_vm()
+
+            command = popen.call_args.args[0]
+            self.assertEqual(
+                command[command.index("-machine") + 1],
+                "virt-5.2",
+            )
+            self.assertEqual(
+                command[command.index("-cpu") + 1],
+                "cortex-a57",
+            )
+            self.assertIn(
+                "file={},if=none,id=drv0".format(Path(temp_dir) / "disk.vmdk"),
+                command,
+            )
+            self.assertIn("virtio-blk-device,drive=drv0", command)
+            self.assertIn("virtio-net-device,netdev=net0", command)
+            self.assertIn("rng-builtin,id=rng0", command)
+            self.assertIn("virtio-rng-device,rng=rng0", command)
+            self.assertNotIn("virtio-net-pci,netdev=net0", command)
+            self.assertIn(
+                "user,id=net0,hostfwd=tcp:127.0.0.1:23456-:22",
+                command,
             )
 
     def test_prepare_raw_build_command_expands_windows_sources(self):
@@ -585,7 +954,7 @@ run:
     def test_load_example_project(self):
         project = load_project("examples/01-hello-qnx")
 
-        self.assertEqual(project["project"]["name"], "hello-qnx")
+        self.assertEqual(project["project"]["name"], "01-hello-qnx")
         self.assertEqual(project["target"]["arch"], "auto")
         self.assertEqual(project["build"]["system"], "cmake")
 
@@ -630,6 +999,44 @@ run:
             (sdp / "qnxsdp-env.sh").write_text("", encoding="utf-8")
 
             with patch.dict(os.environ, {"QNX_SDP_PATH": str(sdp)}, clear=False):
+                discovered = discover_sdp(".", {"sdp": {"path": ""}})
+
+            self.assertEqual(discovered, sdp.resolve())
+
+    def test_qnx_base_environment_is_discovered(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            sdp = Path(temp_dir)
+            (sdp / "qnxsdp-env.sh").write_text("", encoding="utf-8")
+
+            with patch.dict(
+                os.environ,
+                {
+                    "QNX_SDP_PATH": "",
+                    "QNX_BASE": str(sdp),
+                    "QNX_TARGET": "",
+                },
+                clear=False,
+            ):
+                discovered = discover_sdp(".", {"sdp": {"path": ""}})
+
+            self.assertEqual(discovered, sdp.resolve())
+
+    def test_qnx_target_environment_resolves_sdp_parent(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            sdp = Path(temp_dir)
+            target = sdp / "target" / "qnx8"
+            target.mkdir(parents=True)
+            (sdp / "qnxsdp-env.sh").write_text("", encoding="utf-8")
+
+            with patch.dict(
+                os.environ,
+                {
+                    "QNX_SDP_PATH": "",
+                    "QNX_BASE": "",
+                    "QNX_TARGET": str(target),
+                },
+                clear=False,
+            ):
                 discovered = discover_sdp(".", {"sdp": {"path": ""}})
 
             self.assertEqual(discovered, sdp.resolve())

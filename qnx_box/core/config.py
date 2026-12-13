@@ -1,5 +1,6 @@
 """qnx.yaml loading, SDP discovery, and project initialization."""
 
+import math
 import os
 import platform
 from pathlib import Path
@@ -77,6 +78,26 @@ def validate_project(config: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(timeout, (int, float)) or timeout <= 0:
         raise ConfigError("run.timeout_sec must be a positive number")
 
+    test_timeout = run.get("test_timeout_sec")
+    if test_timeout is not None and (
+        isinstance(test_timeout, bool)
+        or not isinstance(test_timeout, (int, float))
+        or not math.isfinite(test_timeout)
+        or test_timeout <= 0
+    ):
+        raise ConfigError(
+            "run.test_timeout_sec must be a positive number or null"
+        )
+
+    idle_timeout = target.get("idle_timeout_min", 20)
+    if (
+        isinstance(idle_timeout, bool)
+        or not isinstance(idle_timeout, (int, float))
+        or not math.isfinite(idle_timeout)
+        or idle_timeout < 0
+    ):
+        raise ConfigError("target.idle_timeout_min must be a non-negative number")
+
     return config
 
 
@@ -104,10 +125,13 @@ def _candidate_paths(project_dir: Path, configured: str = "") -> Iterable[Path]:
 
     # Environment variables and standard installations follow qnx.yaml, in
     # this order, when looking for a usable SDP 8.0 installation.
-    for variable in ("QNX_SDP_PATH", "QNX_TARGET"):
+    for variable in ("QNX_SDP_PATH", "QNX_BASE", "QNX_TARGET"):
         value = os.environ.get(variable)
         if value:
-            yield Path(os.path.expandvars(value)).expanduser()
+            env_path = Path(os.path.expandvars(value)).expanduser()
+            yield env_path
+            if variable == "QNX_TARGET":
+                yield from env_path.parents
 
     home = Path.home()
     yield Path(r"C:\qnx800")
@@ -140,7 +164,8 @@ def discover_sdp(project_dir: str | Path = ".", config: dict[str, Any] | None = 
             return normalized
 
     raise ConfigError(
-        "Could not find QNX SDP 8.0. Set sdp.path or QNX_SDP_PATH to the SDP directory."
+        "Could not find QNX SDP 8.0. Set sdp.path, QNX_SDP_PATH, QNX_BASE, "
+        "or QNX_TARGET to a valid SDP installation."
     )
 
 
@@ -259,6 +284,7 @@ def init_project(project_dir: str | Path = ".") -> dict[str, Any]:
             "arch": "auto",
             "cpus": 2,
             "memory": "1G",
+            "idle_timeout_min": 20,
             "extra_qemu_args": [],
             "image_path": "",
         },
@@ -268,6 +294,7 @@ def init_project(project_dir: str | Path = ".") -> dict[str, Any]:
             "cmd": f"./{artifact_name}",
             "test_cmd": f"./{artifact_name} --test",
             "timeout_sec": 30,
+            "test_timeout_sec": None,
             "max_latency_us": 0,
         },
     }

@@ -92,7 +92,35 @@ ssh -m hmac-sha2-512 -p 2222 qnxuser@localhost "chmod +x /tmp/hello_qnx && /tmp/
 
 ---
 
-## 3. Troubleshooting & Known Windows/QEMU Quirks
+## 3. Managing a QNX-Box VM from the CLI
+
+Install QNX-Box in the active Python environment (`python -m pip install -e .`
+from the repository root). Run project commands from a directory containing
+`qnx.yaml`:
+
+```powershell
+qnx-box run       # Build, deploy, and run; the VM stays running afterward
+qnx-box status    # Show VM status, PID, SSH port, architecture, uptime, and idle time
+qnx-box shell     # Open an interactive SSH shell for QNX diagnostics
+qnx-box stop      # Stop the tracked VM and clear its saved state
+qnx-box test      # Run test_cmd, then stop the VM
+```
+
+`qnx-box status` and `qnx-box stop` also work outside the project directory.
+`qnx-box shell` requires an interactive terminal. Use `exit` or Ctrl+C to leave
+the shell; Ctrl+C closes the SSH session without stopping QEMU. Interactive
+`qnx-box run` forwards terminal input and leaves QEMU running after the
+application exits.
+
+The idle watchdog warns and stops a background VM after 20 minutes without
+activity by default. Configure `target.idle_timeout_min` in `qnx.yaml`, or set
+it to `0` to disable the watchdog. Interactive runs and tests have no
+wall-clock timeout by default. `run.test_timeout_sec` can set an optional hard
+test limit; `run.timeout_sec` applies to non-interactive `run`.
+
+---
+
+## 4. Troubleshooting & Known Windows/QEMU Quirks
 
 | Issue | Root Cause | Solution |
 | :--- | :--- | :--- |

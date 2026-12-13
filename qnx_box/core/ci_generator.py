@@ -9,6 +9,15 @@ from qnx_box.core.config import ConfigError, load_project
 DEFAULT_CI_PATH = Path(".github") / "workflows" / "qnx-ci.yml"
 
 
+def _find_repo_root(start_path: Path) -> Path:
+    """Walk up from start_path to find the Git repository root."""
+    resolved = start_path.resolve()
+    for parent in [resolved, *resolved.parents]:
+        if (parent / ".git").exists():
+            return parent
+    return resolved
+
+
 def _project_name(config: dict[str, Any]) -> str:
     name = str(config["project"]["name"]).strip()
     return name or "QNX 8.0 CI"
@@ -20,27 +29,39 @@ def generate_ci_workflow(
     """Generate a GitHub Actions workflow for a QNX-Box project."""
     if isinstance(project_dir, dict):
         config = project_dir
-        project_path = Path(".")
+        project_path = Path(".").resolve()
     else:
         project_path = Path(project_dir).resolve()
         config = load_project(project_path)
 
-    name = _project_name(config)
-    test_cmd = str(config["run"].get("test_cmd") or "").strip()
-    test_step = "      - name: Run QNX tests\n"
-    test_step += "        run: qnx-box test --ci\n"
+    repo_root = _find_repo_root(project_path)
+    rel_project_dir = project_path.relative_to(repo_root).as_posix()
 
+    defaults_block = ""
+    if rel_project_dir != ".":
+        defaults_block = f"""    defaults:
+      run:
+        working-directory: {rel_project_dir}
+
+"""
+
+    name = _project_name(config)
     workflow = f"""name: {name} CI
 
 on:
   push:
-  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
-  build-and-test:
-    runs-on: ubuntu-latest
-
-    steps:
+  qnx-test:
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    # For one shared runner, change runs-on to: [self-hosted]
+    runs-on: [self-hosted, "${{{{ github.actor }}}}"]
+    timeout-minutes: 5
+{defaults_block}    steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
@@ -49,27 +70,19 @@ jobs:
         with:
           python-version: "3.11"
 
+      - name: Show working directory
+        run: pwd
+
       - name: Install QNX-Box
+        working-directory: ${{{{ github.workspace }}}}
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt
           python -m pip install -e .
 
-      - name: Generate QNX toolchain
-        run: qnx-box init
-
-{test_step}
+      - name: Run QNX tests
+        run: qnx-box test
 """
-
-    if test_cmd:
-        workflow = workflow.replace(
-            "      - name: Run QNX tests\n        run: qnx-box test --ci\n",
-            "      - name: Run QNX tests\n"
-            "        env:\n"
-            "          QNX_BOX_TEST_CMD: "
-            f'"{test_cmd}"\n'
-            "        run: qnx-box test --ci\n",
-        )
 
     return workflow
 
@@ -80,8 +93,10 @@ def export_ci(
 ) -> dict[str, Any]:
     """Generate the workflow and optionally write it to the repository."""
     project_path = Path(project_dir).resolve()
+    repo_root = _find_repo_root(project_path)
+
     yaml_text = generate_ci_workflow(project_path)
-    ci_path = project_path / DEFAULT_CI_PATH
+    ci_path = repo_root / DEFAULT_CI_PATH
 
     written = False
     if write_file:
@@ -91,7 +106,7 @@ def export_ci(
 
     return {
         "yaml": yaml_text,
-        "path": str(DEFAULT_CI_PATH).replace("\\", "/"),
+        "path": str(ci_path),
         "written": written,
     }
 

@@ -1,12 +1,17 @@
 """SFTP deployment and remote SSH target execution."""
 
+import errno
+import os
 import shlex
 import socket
+import sys
 import time
 from pathlib import Path
-from typing import Iterable
+from typing import Callable, Iterable
 
 import paramiko
+
+from qnx_box.core.interactive import pump_interactive_channel
 
 
 class DeployError(RuntimeError):
@@ -137,11 +142,7 @@ class Deployer:
 
             remote_agent: str | None = None
             if agent_path is not None:
-                agent = Path(agent_path).resolve()
-                if agent.is_file():
-                    remote_agent = f"{self.remote_dir}/{agent.name}"
-                    self.sftp.put(str(agent), remote_agent)
-                    self.sftp.chmod(remote_agent, 0o755)
+                remote_agent = self.deploy_agent(agent_path)
         except (OSError, IOError, paramiko.SSHException) as exc:
             raise DeployError(f"Could not upload artifacts to QNX: {exc}") from exc
 
@@ -152,20 +153,58 @@ class Deployer:
             "remote_lib_dir": remote_lib_dir,
         }
 
+    def deploy_agent(self, agent_path: str | Path) -> str:
+        """Upload the target agent and return its executable path."""
+        if self.sftp is None or self.remote_dir is None:
+            raise DeployError("Not connected to the QNX target")
+
+        agent = Path(agent_path).resolve()
+        if not agent.is_file():
+            raise DeployError(f"Target agent not found: {agent}")
+        remote_agent = f"{self.remote_dir}/{agent.name}"
+        try:
+            self.sftp.put(str(agent), remote_agent)
+            self.sftp.chmod(remote_agent, 0o755)
+        except (OSError, IOError, paramiko.SSHException) as exc:
+            raise DeployError(f"Could not upload target agent to QNX: {exc}") from exc
+        return remote_agent
+
     def execute(
         self,
         remote_binary: str,
         args: Iterable[str] = (),
-        timeout_sec: float = 30.0,
+        timeout_sec: float | None = 30.0,
         remote_lib_dir: str | None = None,
+        interactive: bool = False,
+        on_activity: Callable[[], None] | None = None,
+        remote_agent: str | None = None,
     ) -> dict[str, object]:
-        """Execute a remote binary and capture stdout, stderr, and exit status."""
+        """Execute a remote binary, optionally wrapped by qnx-agent."""
         if self.client is None:
             raise DeployError("Not connected to the QNX target")
 
         arg_text = " ".join(shlex.quote(str(arg)) for arg in args)
         binary = shlex.quote(remote_binary)
-        command = f"{binary} {arg_text}".rstrip()
+        target_command = f"{binary} {arg_text}".rstrip()
+        if remote_agent is not None:
+            if self.sftp is None:
+                raise DeployError("Not connected to the QNX target")
+            telemetry_path = f"{remote_agent.rpartition('/')[0]}/telemetry.json"
+            try:
+                self.sftp.remove(telemetry_path)
+            except OSError as exc:
+                if exc.errno != errno.ENOENT:
+                    raise DeployError(
+                        f"Could not remove previous target telemetry: {exc}"
+                    ) from exc
+            except paramiko.SSHException as exc:
+                raise DeployError(
+                    f"Could not remove previous target telemetry: {exc}"
+                ) from exc
+            target_command = (
+                f"{shlex.quote(remote_agent)} --exec {target_command}"
+            )
+        command = target_command
         if remote_lib_dir:
             command = (
                 f"LD_LIBRARY_PATH={shlex.quote(remote_lib_dir)}"
@@ -173,16 +212,39 @@ class Deployer:
             )
 
         try:
-            _, stdout, stderr = self.client.exec_command(
+            stdin, stdout, stderr = self.client.exec_command(
                 command,
                 timeout=timeout_sec,
+                get_pty=interactive,
             )
+            if not interactive:
+                stdin.close()
             channel = stdout.channel
+            if interactive:
+                try:
+                    exit_status = pump_interactive_channel(
+                        channel,
+                        on_activity=on_activity,
+                        timeout_sec=timeout_sec,
+                    )
+                except TimeoutError as exc:
+                    raise DeployError(str(exc)) from exc
+                return {
+                    "exit_code": exit_status,
+                    "stdout": "",
+                    "stderr": "",
+                    "interactive": True,
+                }
             channel.settimeout(0.25)
 
             stdout_text: list[str] = []
             stderr_text: list[str] = []
-            deadline = time.monotonic() + timeout_sec
+            deadline = (
+                time.monotonic() + timeout_sec
+                if timeout_sec is not None
+                else None
+            )
+            last_heartbeat = time.monotonic()
             timed_out = False
 
             while True:
@@ -196,10 +258,14 @@ class Deployer:
                     )
                 if channel.exit_status_ready():
                     break
-                if time.monotonic() >= deadline:
+                if deadline is not None and time.monotonic() >= deadline:
                     timed_out = True
                     channel.close()
                     break
+                now = time.monotonic()
+                if on_activity is not None and now - last_heartbeat >= 10:
+                    on_activity()
+                    last_heartbeat = now
                 time.sleep(0.05)
 
             if timed_out:
@@ -217,7 +283,26 @@ class Deployer:
             "exit_code": exit_status,
             "stdout": output,
             "stderr": error_output,
+            "interactive": False,
         }
+
+    def shell(self, on_activity: Callable[[], None] | None = None) -> int:
+        """Open an interactive SSH shell on the QNX target."""
+        if self.client is None:
+            raise DeployError("Not connected to the QNX target")
+        if not hasattr(sys.stdin, "isatty") or not sys.stdin.isatty():
+            raise DeployError("qnx-box shell requires an interactive terminal")
+
+        try:
+            channel = self.client.invoke_shell(
+                term=os.environ.get("TERM", "vt100"),
+            )
+            return pump_interactive_channel(
+                channel,
+                on_activity=on_activity,
+            )
+        except (paramiko.SSHException, socket.timeout, OSError, TimeoutError) as exc:
+            raise DeployError(f"Interactive SSH shell failed: {exc}") from exc
 
     def retrieve(
         self,

@@ -101,7 +101,7 @@ def build_project(
         exit_code = compiler.build(str(project_path), config["build"]["cmd"])
     else:
         compiler = LinuxCompiler()
-        exit_code = compiler.build(str(project_path), config["build"]["cmd"])
+        exit_code = compiler.build(project_path, build_cmd, sdp_path)
 
     if exit_code != 0:
         raise BuildError(f"Build failed with exit code {exit_code}")
