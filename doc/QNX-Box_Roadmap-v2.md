@@ -9,7 +9,7 @@ still outstanding is called out explicitly in the task description.
 |:---:|---|---|
 | ✅ Done | Windows support | Build, run, and test verified on x86_64 and aarch64le QNX/QEMU targets; timing telemetry works. |
 | 🟡 In progress | Linux support | Native compiler driver is implemented; end-to-end confirmation against the latest changes is pending. |
-| 🟡 In progress | macOS support | Docker-based builds and native QEMU execution verified end-to-end for x86_64 on an Intel Mac; Apple Silicon and ARM VM verification remain outstanding. |
+| ✅ Done | macOS support | Docker-based builds and native QEMU execution verified end-to-end for x86_64 and aarch64le on an Intel Mac; Apple Silicon support remains future work. |
 | ✅ Done | CLI and core workflow | Project configuration, build, QEMU lifecycle, deployment, run/test, and shared core API are implemented. |
 | ✅ Done | Web Control Studio | Flask API, dashboard actions, live output, status controls, timing telemetry, and CI workflow UI are implemented. |
 | ✅ Done | Sample projects | Hello QNX, single-file, IPC, and real-time timer samples are present. |
@@ -68,7 +68,7 @@ still outstanding is called out explicitly in the task description.
 #### Milestone 3: CI Workflow Generator & Cross-Platform Drivers
 * [x] **Implement `qnx_box/core/ci_generator.py` & `qnx-box export-ci`:** Generate `.github/workflows/qnx-ci.yml`.
 * [x] **Implement `qnx_box/core/compilers/linux.py`:** Native `bash` + `source qnxsdp-env.sh` driver. End-to-end confirmation against the latest changes is pending.
-* [x] **Implement `qnx_box/core/compilers/mac_docker.py`:** Reuse an existing user-prepared QNX Docker container and verify x86_64 build, run, and test on an Intel Mac. Apple Silicon and ARM VM verification remain outstanding.
+* [x] **Implement `qnx_box/core/compilers/mac_docker.py`:** Reuse an existing user-prepared QNX Docker container and verify x86_64 and aarch64le build, run, and test on an Intel Mac. Apple Silicon support remains future work.
 
 ---
 

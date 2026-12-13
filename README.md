@@ -12,7 +12,7 @@ workflow support.
 |---|---|
 | Windows | Working and verified for x86_64 (Intel/AMD) and aarch64le (Arm) targets |
 | Linux | Implemented; awaiting confirmation |
-| macOS | x86_64 build, run, and test verified on an Intel Mac; Apple Silicon and ARM VMs not yet verified |
+| macOS | x86_64 and aarch64le build, run, and test verified on an Intel Mac; Apple Silicon not yet verified |
 
 See the [roadmap](doc/QNX-Box_Roadmap-v2.md#current-task-status) for the status
 of the project's major tasks.

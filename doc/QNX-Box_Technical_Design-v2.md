@@ -8,7 +8,7 @@
 
 ## 1. System Overview & Architectural Goals
 
-**QNX-Box** is a cross-platform CLI orchestrator and local **Flask Web Control Studio** that standardizes building, packaging, deploying, profiling, and CI-testing QNX 8.0 software across **Windows, Linux, and macOS**. The macOS x86_64 workflow has been verified on an Intel Mac; Apple Silicon and ARM VMs remain unverified.
+**QNX-Box** is a cross-platform CLI orchestrator and local **Flask Web Control Studio** that standardizes building, packaging, deploying, profiling, and CI-testing QNX 8.0 software across **Windows, Linux, and macOS**. The macOS x86_64 and aarch64le workflows have been verified on an Intel Mac; Apple Silicon remains unverified.
 
 ### Core Design Principles
 1. **CLI-First, UI-Backed:** All core orchestration lives inside a headless Python package (`qnx_box/core/`) invoked via the installed `qnx-box` command. The Flask web server (`qnx-box studio`) wraps the same Python APIs without duplicating business logic.
@@ -266,7 +266,7 @@ least-privilege machine because workflow code executes on the runner.
 | :--- | :--- | :--- | :--- |
 | **Windows 10/11** | Native `qnxsdp-env.bat` + `qcc` | Verified end-to-end on x86_64 and aarch64le QNX/QEMU using CLI `run` and `test`; Studio was user-tested on Windows | Implemented and verified for both targets |
 | **Linux** | Native `qnxsdp-env.sh` + `qcc` driver implemented; current confirmation pending | Await confirmation against current code | Not implemented; matching prebuilt agent is needed for timing telemetry |
-| **macOS** | Existing user-prepared Docker container; QNX tools run inside it | x86_64 CLI and Studio run/test verified on an Intel Mac; Apple Silicon and ARM VMs unverified | Implemented using the container; x86_64 verified on Intel Mac |
+| **macOS** | Existing user-prepared Docker container; QNX tools run inside it | x86_64 CLI and Studio run/test, and aarch64le CLI run/test, verified on an Intel Mac; Apple Silicon unverified | Implemented using the container; x86_64 verified on Intel Mac |
 
 ---
 

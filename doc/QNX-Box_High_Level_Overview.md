@@ -3,7 +3,7 @@
 ## 1. High-Level Project Overview
 
 **What It Is:**  
-**QNX-Box** is a cross-platform CLI runner and local **Flask Web Control Studio** that gives QNX 8.0 development the simplicity of `docker compose` or `cargo run`. Developers define their project once in `qnx.yaml`, and `QNX-Box` handles cross-compilation, `.so` library bundling, QEMU virtual machine management, SSH deployment, microsecond profiling, and GitHub Actions CI/CD across **Windows, Linux, and macOS**. On macOS, the x86_64 workflow has been verified on an Intel Mac; Apple Silicon and ARM VMs remain unverified.
+**QNX-Box** is a cross-platform CLI runner and local **Flask Web Control Studio** that gives QNX 8.0 development the simplicity of `docker compose` or `cargo run`. Developers define their project once in `qnx.yaml`, and `QNX-Box` handles cross-compilation, `.so` library bundling, QEMU virtual machine management, SSH deployment, microsecond profiling, and GitHub Actions CI/CD across **Windows, Linux, and macOS**. On macOS, the x86_64 and aarch64le workflows have been verified on an Intel Mac; Apple Silicon remains unverified.
 
 ### Core Problem Solved
 * **Platform Fragmentation:** Windows and Linux have native QNX SDP 8.0 tools (`qcc`, `mkqnximage`), whereas macOS requires a Linux Docker build container. `QNX-Box` abstracts this away behind a single declarative configuration.
@@ -36,7 +36,7 @@
 #### 2. Cross-Platform Compiler Drivers (`qnx_box/core/compilers/`)
 - [ ] Build `WindowsCompiler` (`cmd.exe` + `qnxsdp-env.bat` + `qcc`).
 - [ ] Build `LinuxCompiler` (`bash` + `source qnxsdp-env.sh` + `qcc`) for Linux desktops and provisioned self-hosted GitHub Actions runners.
-- [x] Reuse an existing user-prepared QNX Docker container for macOS builds; verify x86_64 build, run, and test on an Intel Mac. Apple Silicon and ARM VM verification remain outstanding.
+- [x] Reuse an existing user-prepared QNX Docker container for macOS builds; verify x86_64 and aarch64le build, run, and test on an Intel Mac. Apple Silicon verification remains outstanding.
 
 #### 3. ELF Shared Library Bundler (`qnx_box/core/bundler.py`)
 - [ ] Run `ntox86_64-readelf -d` (or `ntoaarch64-readelf -d`) on compiled binaries to extract `NEEDED` `.so` libraries.
