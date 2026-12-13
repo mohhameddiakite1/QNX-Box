@@ -14,7 +14,7 @@
 1. **CLI-First, UI-Backed:** All core orchestration lives inside a headless Python package (`qnx_box/core/`) invoked via the installed `qnx-box` command. The Flask web server (`qnx-box studio`) wraps the same Python APIs without duplicating business logic.
 2. **Host OS Transparency:** Developers define their project once in `qnx.yaml`. `QNX-Box` automatically selects native QNX SDP 8.0 execution on Windows/Linux or a persistent Ubuntu+SDP Docker build container on macOS.
 3. **Zero-Config Shared Library & Image Management:** Automatically inspects compiled ELF binaries to bundle required `.so` libraries and caches QEMU images/active VM state in `~/.qnx-box/` for fast iterative runs.
-4. **Native QNX Observability:** Deploys a lightweight C helper (`qnx-agent`) inside QNX 8.0 to measure exact hardware execution time (`ClockCycles()`) and inspect `/proc` kernel state without extra network ports.
+4. **Native QNX Observability:** Deploys a lightweight C helper (`qnx-agent`) inside QNX 8.0 to measure exact hardware execution time (`ClockCycles()`).
 
 ---
 
@@ -37,7 +37,7 @@
 | [Compiler Driver]        [ELF .so Bundler]          [QEMU VM Manager]             |
 | - Windows: .bat+qcc      - nto*-readelf -d          - Hybrid Image Loader         |
 | - Linux/CI: .sh+qcc      - Collects QNX .so         - Ephemeral Port Allocator    |
-| - macOS: Docker+qcc        from $QNX_TARGET         - ~/.qnx-box/state.json       |
+| - macOS: Docker planned    from $QNX_TARGET         - ~/.qnx-box/state.json       |
 |        |                         |                          |                     |
 |        +------------+------------+                          |                     |
 |                     v                                       v                     |
@@ -174,18 +174,23 @@ qnx-box/
 
 4. **`qemu_manager.py` (Hybrid Image & Warm VM Lifecycle):**
    * **Image Resolution:** Uses `target.image_path` if specified in `qnx.yaml`; otherwise checks `~/.qnx-box/images/{arch}/` and invokes `mkqnximage --type=qemu --arch={arch}` if not cached.
+   * **Architecture-Specific QEMU:** x86_64 uses IDE disk and PCI VirtIO devices. AArch64 uses the `virt-5.2` machine with Cortex-A57, VirtIO block/network/RNG devices, and requires the QNX AArch64 `startup-qemu-virt` and `devb-virtio` components. Both architectures have passed Windows CLI run/test verification.
    * **Warm VM State (`~/.qnx-box/state.json`):** Tracks the QEMU PID, executable identity, forwarded SSH and monitor ports, architecture, start/activity timestamps, idle timeout, and watchdog token. `run` reuses a live tracked VM; otherwise it starts QEMU and polls SSH until ready. The `status` and `stop` commands inspect and control this tracked VM.
+   * **Cached Image Recovery:** Cached images are reused when their expected files exist; disk integrity is not automatically checked. If a cached disk is corrupted, users currently need to preserve/rename it and let QNX-Box build a replacement.
    * **Idle Watchdog:** Background VMs default to a 20-minute idle timeout (`target.idle_timeout_min`); set it to `0` to disable. The watchdog warns before stopping an idle VM.
    * **Run/Test Lifecycle:** `qnx-box run` leaves the VM running. Interactive runs forward terminal input and have no wall-clock timeout; non-interactive runs use `run.timeout_sec`. `qnx-box test` stops the VM after execution and has no timeout by default; `run.test_timeout_sec` optionally sets a hard maximum.
 
 5. **`deployer.py` (SFTP Sync & `qnx-agent` Execution):**
    * Connects via `paramiko` to `127.0.0.1:{ssh_port}` (`qnxuser` / `qnxuser`).
-   * Uploads the compiled binary, `lib/*.so`, and pre-compiled `qnx-agent` binary into `/tmp/qnx-box/`.
+   * Uploads the compiled binary, `lib/*.so`, and optional architecture-matched `qnx-agent` into `~/qnx-box/` under the target user's home directory.
+   * On Windows, when the matching agent binary is missing, builds it from the cloned checkout's `target-agent/src/main.c` with the architecture-specific QNX `qcc` target and caches it under the project's `.qnx-box/target-agent/`. Automatic source builds are not implemented on Linux/macOS. If preparation fails or is unsupported, the application runs directly and the CLI/Studio reports why telemetry is unavailable.
    * Executes:
      ```sh
-     LD_LIBRARY_PATH=/tmp/qnx-box/lib /tmp/qnx-box/qnx-agent --exec /tmp/qnx-box/{binary} {args}
+     LD_LIBRARY_PATH=~/qnx-box/lib ~/qnx-box/qnx-agent --exec ~/qnx-box/{binary} {args}
      ```
-   * Streams live `stdout`/`stderr` to the CLI/SSE queue, pulls `/tmp/qnx-box/telemetry.json` via SFTP, and returns the exact exit code of the user's binary.
+     When no matching agent binary is available, the target executable runs directly.
+   * Streams `stdout`/`stderr` to the CLI/SSE queue, pulls `~/qnx-box/telemetry.json` via SFTP, and returns the wrapped application's exit code. The agent also writes `/tmp/qnx-box/telemetry.json` as a secondary copy.
+   * The Studio `/api/stats` endpoint runs the deployed agent's `--stats` mode and returns its process snapshot. On the currently verified QEMU image, process-node access is denied to the SSH user and the response reports `"proc_access":"denied"`.
 
 ---
 
@@ -257,14 +262,13 @@ least-privilege machine because workflow code executes on the runner.
 
 ---
 
-## 7. Cross-Platform Execution Matrix
+## 7. Platform Implementation and Verification Status
 
-| Host Platform | Detection (`platform`) | Build Execution | QEMU Execution | Target Arch Default |
-| :--- | :--- | :--- | :--- | :--- |
-| **Windows 10/11** | `Windows` (`AMD64`) | Native `qnxsdp-env.bat` + `qcc` | Native `qemu-system-x86_64` (`-accel whpx` fallback TCG) | `x86_64` |
-| **Linux / self-hosted GitHub Actions** | `Linux` (`x86_64`) | Native `qnxsdp-env.sh` + `qcc` | Native `qemu-system-x86_64` (`-enable-kvm` fallback TCG) | `x86_64` |
-| **macOS (Intel)** | `Darwin` (`x86_64`) | `DockerCompiler` (`qnx-sdp-800` container) | Native Homebrew `qemu-system-x86_64` (`-accel hvf`) | `x86_64` |
-| **macOS (Apple Silicon)** | `Darwin` (`arm64`) | `DockerCompiler` (`qnx-sdp-800` container) | Native Homebrew `qemu-system-aarch64` (`-accel hvf`) | `aarch64le` |
+| Host Platform | Build Implementation | QEMU / Target Verification | Agent Auto-Build |
+| :--- | :--- | :--- | :--- |
+| **Windows 10/11** | Native `qnxsdp-env.bat` + `qcc` | Verified end-to-end on x86_64 and aarch64le QNX/QEMU using CLI `run` and `test`; Studio was user-tested on Windows | Implemented and verified for both targets |
+| **Linux** | Native `qnxsdp-env.sh` + `qcc` driver implemented; current confirmation pending | Await confirmation against current code | Not implemented; matching prebuilt agent is needed for timing telemetry |
+| **macOS (Intel / Apple Silicon)** | Docker compiler stub; not implemented | Not verified | Not implemented |
 
 ---
 

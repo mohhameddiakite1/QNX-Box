@@ -1,7 +1,7 @@
 # qnx-agent — QNX-Box telemetry companion
 
-Native QNX 8.0 C program (C11, libc only, no libm). YK's piece of the
-QNX-Box roadmap: the Studio, the examples, and this agent.
+Native QNX 8.0 C program (C11, libc only, no libm). The agent runs on
+QNX; only the optional host-side logic test below requires Linux.
 
 ## Modes
 
@@ -61,57 +61,54 @@ that vanish mid-scan are skipped silently.
 ```powershell
 cd C:\Users\vally\heretic-lab\QNX-Box\target-agent
 make            # qcc -Vgcc_ntox86_64 -> bin/qnx-agent
-make aarch64    # qcc -Vgcc_ntoaarch64le -> bin/qnx-agent-aarch64le (compile-only)
+make aarch64    # qcc -Vgcc_ntoaarch64le -> bin/qnx-agent-aarch64le
 ```
 
-The core finds the agent at `target-agent/bin/qnx-agent` (searched
-from the project dir, its parent, then its grand-parent) and uploads
-it to `~/qnx-box/` on the target with chmod 755.
+The core uses a matching binary from `target-agent/bin/` when available.
+If it is missing on Windows, QNX-Box builds the agent from this checkout's
+`src/main.c` with the matching QNX `qcc` target and caches it under the
+project's `.qnx-box/target-agent/<architecture>/`. Automatic agent builds are
+not implemented on Linux/macOS; those hosts can use a matching prebuilt agent.
+If the agent is unavailable, the application still runs directly and the
+CLI/Studio explains why telemetry is unavailable. The selected binary is
+uploaded to `~/qnx-box/` with chmod 755.
 
-## Host test (Linux only, never on a target)
+## Optional host logic test (Linux only)
 
 ```sh
 make host-test   # or: sh tests/host/run-tests.sh
 ```
 
-Builds `src/main.c` against stub QNX headers in `tests/host/include`
+This is a Linux-only test harness, not a Linux requirement for the agent.
+It builds `src/main.c` against stub QNX headers in `tests/host/include`
 (`ClockCycles()` backed by `CLOCK_MONOTONIC_RAW`, `devctl()` answered
 from the real Linux `/proc` through a fake tree) and checks: usage,
 `--exec` exit codes 0/1/127, real timing (sleep 0.25 s), child stdout
 passthrough, signal reporting (128+15 with `"signal": 15`), both
-telemetry copies, and `--stats` naming a live process. The first real
-qcc compile happens on the Legion; if a `<sys/procfs.h>` field name
-differs in the SDP 8.0 headers, the fix is localized in
-`proc_info_for()` in `src/main.c`.
+telemetry copies, and `--stats` naming a live process.
 
-## Legion verification (first real check)
+## Windows-hosted QNX verification
 
 ```powershell
-cd C:\Users\vally\heretic-lab\QNX-Box\target-agent
-make
+qcc -Vgcc_ntox86_64 -O2 -Wall -Wextra src\main.c -o bin\qnx-agent
+qcc -Vgcc_ntoaarch64le -O2 -Wall -Wextra src\main.c -o bin\qnx-agent-aarch64le
 ```
 
-Then, inside QEMU (same staging as the core: `~/qnx-box/`, chmod 755):
+Both architecture builds succeeded on Windows with QNX SDP 8.0. The
+x86_64 and aarch64le agents were automatically built, deployed, and exercised
+on their matching QNX/QEMU targets through `qnx-box run` and `qnx-box test`.
+Both target runs returned application output and timing telemetry, and both
+tests propagated exit code 0.
 
-```sh
-./qnx-agent --stats
-./qnx-agent --exec /bin/true; cat telemetry.json
-./qnx-agent --exec /bin/false; echo $?
-```
+The current QEMU image lists `/proc` entries but denies opening even the
+agent's own `/proc/<pid>/ctl` and `/proc/<pid>/as` nodes with `EPERM` (agent
+uid/euid 1000). Consequently, run telemetry reports
+`"proc_access":"denied"` and `--stats` returns an empty process list with that
+marker. The cached image configuration sets `OPT_SECURE_PROCFS='yes'`, which
+is consistent with this access restriction. Timing and wrapped execution
+work. Changing QNX `/proc` permissions is a separate image-policy decision
+and has not been done.
 
-Expected: `--stats` lists the real QNX processes (procnto, sshd, …);
-`telemetry.json` shows `exit_code` 0 with a real `cycles_per_sec`;
-the `false` run propagates exit code 1. Integrated check: run
-`qnx-box run` on example 01 with `target-agent/bin/qnx-agent`
-present — the result must contain a non-null `telemetry` dict.
-
-## Known gap (core side, not this agent)
-
-As of `origin/main`, `qnx_box/core/deployer.py::execute()` runs the
-remote binary directly and never wraps it with `qnx-agent --exec`,
-even though it uploads the agent and `orchestrator.py` retrieves
-`{remote_dir}/telemetry.json` afterwards. Until the core wraps the
-command (design doc §5.2: `LD_LIBRARY_PATH={remote_dir}/lib
-{remote_dir}/qnx-agent --exec {remote_dir}/{binary} {args}`), no
-telemetry is produced on a `qnx-box run`. That one-line wiring is
-Diakite's core code; this agent is ready for it as-is.
+The Linux host logic test is separate from target integration. Confirmation against
+the current code is pending. Automatic agent source builds are Windows-only,
+so Linux needs a matching prebuilt agent for timing telemetry.

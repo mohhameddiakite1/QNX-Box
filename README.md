@@ -1,163 +1,107 @@
 # QNX-Box
 
-**A cross-platform CLI runner and Flask Web Control Studio for building, running, profiling, and CI-testing QNX 8.0 software on Windows, Linux, and macOS.**
+Building for QNX usually means juggling the QNX toolchain, target libraries,
+virtual-machine setup, and the steps to copy and run a program on the target.
+QNX-Box brings that workflow together: configure your project once, then use a
+few commands to build it with QNX SDP, run it in a QEMU-based QNX virtual
+machine, and see its output and execution time. QNX-Box can also bundle the
+libraries your program needs and provides a local Web Studio and GitHub Actions
+workflow support.
 
-QNX-Box removes the manual setup friction of QNX SDP 8.0 development. Define your project once in `qnx.yaml`, and QNX-Box handles cross-compilation (natively on Windows/Linux or via a Docker build bridge on macOS), `.so` shared library bundling, QEMU VM lifecycle management, SSH/SFTP deployment, microsecond profiling, and GitHub Actions CI/CD.
+| Platform | Status |
+|---|---|
+| Windows | Working and verified for x86_64 (Intel/AMD) and aarch64le (Arm) targets |
+| Linux | Implemented; awaiting confirmation |
+| macOS | Under development |
 
-> **Project Status — Active development**  
-> The Windows QNX SDP 8.0 build/run path and VM lifecycle commands are implemented and verified. Cross-platform compiler support, `qnx-agent` telemetry, complete Studio integration, and remaining sample workloads are still in development.
+See the [roadmap](doc/QNX-Box_Roadmap-v2.md#current-task-status) for the status
+of the project's major tasks.
 
-## Roadmap Task Status
+## How it works
 
-Status is based on implementation and verification to date. See the [full roadmap](doc/QNX-Box_Roadmap-v2.md) for task details.
+1. QNX-Box reads your project settings from `qnx.yaml`.
+2. It uses the QNX compiler (`qcc`) from your installed SDP to build a QNX program.
+3. QEMU starts a QNX virtual machine, and QNX-Box transfers the program to it.
+4. QNX-Box runs the program and shows its output and execution time.
 
-**10 complete** &nbsp; ✅  **6 partial** &nbsp; 🟡  **10 pending** &nbsp; ⏳
+You can use the command line or the local Web Studio to build and run projects.
 
-### Setup & Windows Core
+## What you need
 
-| Status | Task |
-|:---:|---|
-| ✅ **Done** | Install QNX SDP 8.0 and QEMU on Windows; verify `qcc`. |
-| ✅ **Done** | Boot a QNX 8.0 QEMU image and verify SSH access. |
-| 🟡 **Partial** | Agree on the shared `qnx_box/core/` API signatures. |
-| ✅ **Done** | Implement configuration parsing, project detection, toolchain generation, and SDP discovery. |
-| ✅ **Done** | Implement the Windows QNX compiler driver. |
-| ✅ **Done** | Wire up `qnx-box init` and `qnx-box build`; verify a Windows QNX build. |
-| ✅ **Done** | Implement ELF dependency parsing and shared-library bundling. |
-| ✅ **Done** | Implement QEMU lifecycle, status/stop/shell commands, idle auto-stop, and test cleanup. |
-| 🟡 **Partial** | Implement SSH/SFTP deployment, execution, output capture, and telemetry retrieval; `qnx-agent` integration remains unfinished. |
-| ✅ **Done** | Wire up `qnx-box run` and `qnx-box test`; verify Windows execution and automatic VM cleanup. |
-| ✅ **Done** | Implement `qnx_box/core/ci_generator.py` and `qnx-box export-ci`. |
+- **QNX SDP 8.0** installed and licensed. This provides the QNX compiler and
+  target files; QNX-Box does not include the SDP.
+- **QEMU**, used to run the QNX virtual machine.
+- **Python 3.11 or newer**.
 
-### Cross-Platform Drivers & Target Agent
+## Get started
 
-| Status | Task |
-|:---:|---|
-| ⏳ **Pending** | Implement the native Linux compiler driver. |
-| ⏳ **Pending** | Implement and verify the macOS Docker compiler driver. |
-| ⏳ **Pending** | Implement `qnx-agent --exec` profiling and telemetry output. |
-| ⏳ **Pending** | Implement `qnx-agent --stats` process statistics. |
-| ⏳ **Pending** | Compile and test `qnx-agent` in QEMU. |
+The commands below assume you have cloned this repository and installed the
+prerequisites above. Run them from the repository root.
 
-### Samples & Web Studio
+### 1. Install QNX-Box
 
-| Status | Task |
-|:---:|---|
-| ✅ **Done** | Implement the `01-hello-qnx` sample project. |
-| ⏳ **Pending** | Implement the `02-ipc-demo` sample project. |
-| ⏳ **Pending** | Implement the `03-realtime-timer` sample project. |
-| 🟡 **Partial** | Implement and wire all Flask backend endpoints to core functionality. |
-| 🟡 **Partial** | Build the dashboard and status bar with live host, target, SDP, and QEMU status. |
-| 🟡 **Partial** | Wire build/run/test controls and stream live output through SSE. |
-| 🟡 **Partial** | Complete telemetry panels and the CI workflow preview/copy/save UI. |
+Create and activate a Python environment, then install the project. In
+PowerShell:
 
-### Integration & Release
-
-| Status | Task |
-|:---:|---|
-| ⏳ **Pending** | Verify the generated workflow by running QNX tests on GitHub Actions. |
-| ⏳ **Pending** | Write the beginner `CODELAB.md` tutorial. |
-| ⏳ **Pending** | Finalize the project and record the cross-platform demo video. |
-
----
-
-## Architecture Overview
-
-```mermaid
-flowchart LR
-    subgraph Host["Host Machine (Windows / Linux / macOS)"]
-        YAML["qnx.yaml"] --> Core["qnx_box/core Engine"]
-        CLI["CLI (qnx-box)"] --> Core
-        UI["Flask Web Studio"] <--> Core
-
-        Core --> Comp["Compiler Drivers<br/>(Native qcc / macOS Docker)"]
-        Core --> Bund["ELF .so Bundler<br/>(nto*-readelf)"]
-        Core --> QEMU["QEMU VM Manager<br/>(mkqnximage + Warm State)"]
-    end
-
-    subgraph Target["QNX 8.0 Neutrino RTOS (Headless QEMU)"]
-        Agent["qnx-agent (C)<br/>ClockCycles() & /proc"]
-        App["Cross-Compiled QNX App<br/>+ Bundled .so Libs"]
-        Agent --> App
-    end
-
-    Comp --> Bund
-    Bund -- "SFTP Upload" --> Target
-    QEMU -- "SSH Execution & Logs" --> Target
-    Agent -- "telemetry.json" --> UI
+```powershell
+py -3.11 -m venv .venv
+.\.venv\Scripts\Activate.ps1
 ```
 
----
-
-## Key Features
-
-* **Unified Cross-Platform Builds:** Automatically uses native `qnxsdp-env` + `qcc` on Windows and Linux, and a persistent Linux SDP Docker container on macOS (Intel & Apple Silicon).
-* **Automatic `.so` Bundling:** Scans compiled QNX ELF binaries (`nto*-readelf`) and packages required shared libraries automatically.
-* **Managed QEMU Lifecycle:** Boots and reuses headless QNX 8.0 QEMU virtual machines (`x86_64` and `aarch64le`) with automatic port allocation and SFTP/SSH deployment.
-* **Native QNX Profiling (`qnx-agent`):** Wraps target executables inside QNX 8.0 to measure exact hardware execution time (`ClockCycles()`) and read live `/proc` process stats (`DCMD_PROC_INFO`).
-* **Web Control Studio & CI Exporter:** Local Flask dashboard for one-click builds, live log streaming, system telemetry, and generating `.github/workflows/qnx-ci.yml`.
-
----
-
-## Repository Structure
-
-```text
-qnx-box/
-├── setup.py                 # Classic editable-install and qnx-box console entrypoint
-├── qnx_box.py               # Direct Python entrypoint (init, build, run, test, export-ci, studio)
-├── qnx_box/                 # Core orchestration engine, compiler drivers & Flask API
-├── studio-ui/               # Web Control Studio frontend (HTML/CSS/JS)
-├── target-agent/            # Native QNX 8.0 C telemetry companion (ClockCycles & /proc)
-├── examples/                # QNX 8.0 sample projects (hello-qnx, ipc-demo, realtime-timer)
-├── docs/                    # High-level overview & technical architecture design
-└── .github/workflows/       # Automated QNX 8.0 CI/CD workflow
-```
-
----
-
-## Quickstart (Current Scaffold)
-
-### Prerequisites
-* **Python 3.11+** (Python 3.13 recommended)
-* **QNX SDP 8.0** & **QEMU** *(required for target compilation and VM execution)*
-
-### 1. Install Dependencies
-Create and activate a Conda environment (`qnx-box-env`) or another Python 3.11+ environment, then install QNX-Box in editable mode:
+On Linux, use:
 
 ```bash
-conda activate qnx-box-env
+python3 -m venv .venv
+source .venv/bin/activate
+```
+
+Then, from the repository root on either platform, install QNX-Box:
+
+```bash
 python -m pip install -r requirements.txt
 python -m pip install -e .
-qnx-box --help
 ```
 
-Editable installation makes the `qnx-box` command available globally inside `qnx-box-env`, including from project directories outside the repository.
+Once installed, the `qnx-box` command is available in that environment.
 
-### 2. Launch the Web Control Studio
-Start the local Flask server from your project folder. The Studio controls the project in the current directory: every path (the `qnx.yaml` it loads, the `.qnx-box/build` output, the CI export) is relative to where `qnx-box studio` is launched, so run it from the project you want to work on:
+### 2. Run the included example
 
-```bash
-cd path/to/your-project
+The `01-hello-qnx` sample is the simplest end-to-end check. It builds a QNX
+program, runs it in QEMU, and prints information from the QNX system:
+
+```powershell
+cd examples\01-hello-qnx
+qnx-box build
+qnx-box run
+```
+
+Run its automated smoke test with `qnx-box test`. The sample's `qnx.yaml`
+selects the target architecture; make sure your QNX SDP and QEMU installation
+include support for that target.
+
+For a different project, run `qnx-box init` in its directory to create a
+starter `qnx.yaml`, then edit the generated build and run commands as needed.
+
+### 3. Open the Web Studio (optional)
+
+From a project directory containing `qnx.yaml`, start the local dashboard:
+
+```powershell
 qnx-box studio
 ```
 
-Open **<http://127.0.0.1:5050>** in your browser to view the Control Studio dashboard. You can also verify the API health endpoint directly:
-
-```bash
-curl http://127.0.0.1:5050/api/status
-```
-
-The Studio provides **Init**, **Build**, **Run**, and **Test** actions, live QEMU
-status and a **Stop** control. Use **Shell** to open a browser-based SSH session
-to the QNX target; enter a command and press **Send**, then close the shell
-without stopping the VM when finished. The **Status** button refreshes the
-display immediately (it also refreshes automatically).
+Open <http://127.0.0.1:5050>. The Studio provides Build, Run, and Test actions,
+live output, QEMU status controls, a browser-based SSH shell, execution-time
+measurements, and CI workflow export. It works with the project in the
+directory where you start it.
 
 ---
 
-## CLI Workflow (`qnx.yaml`)
+## CLI commands and project settings
 
-Run these commands from a QNX project directory containing `qnx.yaml`:
+QNX-Box reads `qnx.yaml` in the current project directory. It tells QNX-Box
+which target to build for and which commands to use to build and run your app.
+Here is a simplified example:
 
 ```yaml
 project:
@@ -182,7 +126,7 @@ run:
 ```bash
 qnx-box init        # Auto-detect CMake/Makefile/C and generate qnx.yaml
 qnx-box build       # Cross-compile with qcc and bundle .so libraries
-qnx-box run         # Deploy to QNX 8.0 QEMU and stream output + telemetry
+qnx-box run         # Run in QEMU and show output + execution time
 qnx-box test        # Run tests in headless QEMU, then always stop the VM
 qnx-box status      # Show whether QEMU is running, with PID, SSH port, and uptime
 qnx-box shell       # Open an interactive SSH shell in the QNX VM
@@ -207,9 +151,10 @@ directory; `run`, `test`, and `shell` use the current project's `qnx.yaml`.
 
 ## GitHub Actions CI
 
-The repository workflow separates fast Python checks from QNX testing:
-
-- **QNX/QEMU test:** self-hosted runner, on pushes and manual runs only.
+QNX-Box can generate a GitHub Actions workflow that runs your project's
+`qnx-box test` command whenever code is pushed, or when you start the workflow
+manually. Because QNX SDP and QEMU must be installed and licensed, the job runs
+on a **self-hosted runner**: a computer you control that has those tools.
 
 ### Generate a workflow for your QNX project
 
@@ -219,10 +164,52 @@ From the project directory containing `qnx.yaml`, run:
 qnx-box export-ci
 ```
 
-This creates `.github/workflows/qnx-ci.yml`. The generated workflow runs
-`qnx-box test` on a self-hosted runner labeled with the triggering GitHub
-username. It has a five-minute job timeout; a matching runner must be online
-for the job to start.
+This creates `.github/workflows/qnx-ci.yml` in the repository. A generated
+workflow looks like this (the project directory below is an example):
+
+```yaml
+name: QNX app CI
+
+on:
+  push:                 # Run when commits are pushed
+  workflow_dispatch:    # Also allow a manual run from GitHub
+
+permissions:
+  contents: read        # Allow checkout, but no repository writes
+
+jobs:
+  qnx-test:
+    runs-on: [self-hosted, "${{ github.actor }}"]  # Your runner's labels
+    timeout-minutes: 5                             # Stop a stuck job
+    defaults:
+      run:
+        working-directory: examples/01-hello-qnx  # Folder containing qnx.yaml
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install QNX-Box
+        working-directory: ${{ github.workspace }} # Install from repository root
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+          python -m pip install -e .
+
+      - name: Run QNX tests
+        run: qnx-box test
+```
+
+`runs-on` selects a self-hosted runner with both the `self-hosted` label and a
+label matching the GitHub username that triggered the workflow. The runner
+must be online and have access to QNX SDP, its license, QEMU, and the required
+QNX environment variables. Change `working-directory` to the project folder
+that contains the `qnx.yaml` you want to test. `qnx-box test` builds and runs
+that project's test command in QEMU and stops the VM afterward.
 
 ### Set up a runner
 
@@ -241,11 +228,12 @@ credentials off it. QNX jobs do not run on pull requests.
 
 ---
 
-## Evidence of QNX 8.0 Integration
+## QNX-specific components
 
-* **Host Toolchain Orchestration (`qnx_box/core/`):** Wraps QNX SDP 8.0 `qnxsdp-env`, `qcc`, `mkqnximage`, and `nto*-readelf`, and generates QNX 8.0 CMake toolchain files.
-* **Native QNX Target Companion (`target-agent/`):** Written in C for QNX Neutrino 8.0, utilizing `ClockCycles()` hardware timers and `/proc` `devctl()` (`DCMD_PROC_INFO`) interfaces.
-* **Sample Workloads (`examples/`):** Demonstrates QNX message-passing IPC (`ChannelCreate`, `MsgSend`, `MsgReceive`) and high-resolution real-time timers.
+QNX-Box uses the QNX SDP compiler and tools to build QNX binaries. Its
+[`qnx-agent`](target-agent/) companion measures application execution time on
+the QNX target. The [`examples/`](examples/) directory includes a hello-world
+program, an IPC demonstration, and a real-time timer sample.
 
 ---
 
