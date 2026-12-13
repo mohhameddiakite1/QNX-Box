@@ -42,11 +42,82 @@ class StudioApiTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         test_project.assert_called_once_with(".")
 
+    def test_run_response_preserves_telemetry_warning(self):
+        result = {
+            "success": True,
+            "exit_code": 0,
+            "stdout": "app succeeded",
+            "stderr": "",
+            "telemetry": None,
+            "telemetry_warning": "Agent build failed; app ran directly.",
+        }
+        with patch("qnx_box.server.run_project", return_value=result):
+            response = self.client.post("/api/run", json={"mode": "run"})
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.get_json()["telemetry_warning"],
+            result["telemetry_warning"],
+        )
+
     def test_run_rejects_unknown_mode(self):
         response = self.client.post("/api/run", json={"mode": "shell"})
 
         self.assertEqual(response.status_code, 400)
         self.assertIn("mode must be", response.get_json()["error"])
+
+    def test_stats_endpoint_returns_target_process_snapshot(self):
+        manager = MagicMock()
+        manager.ensure_vm.return_value = {
+            "ssh_port": 2222,
+            "token": "vm-token",
+        }
+        deployer = MagicMock()
+        deployer.deploy_agent.return_value = "/home/qnxuser/qnx-box/qnx-agent"
+        deployer.execute.return_value = {
+            "exit_code": 0,
+            "stdout": '{"process_count":1,"processes":[{"pid":1,"name":"procnto"}]}',
+            "stderr": "",
+        }
+
+        with (
+            patch("qnx_box.server.load_project", return_value={"target": {}}),
+            patch("qnx_box.server.resolve_architecture", return_value="x86_64"),
+            patch("qnx_box.server.discover_sdp", return_value="sdp"),
+            patch("qnx_box.server.ensure_target_agent", return_value="agent"),
+            patch("qnx_box.server.QemuManager", return_value=manager),
+            patch("qnx_box.server.Deployer", return_value=deployer),
+        ):
+            response = self.client.get("/api/stats")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json()["process_count"], 1)
+        self.assertEqual(response.get_json()["processes"][0]["name"], "procnto")
+        deployer.execute.assert_called_once_with(
+            "/home/qnxuser/qnx-box/qnx-agent",
+            args=("--stats",),
+            timeout_sec=15,
+            on_activity=unittest.mock.ANY,
+        )
+        deployer.close.assert_called_once_with()
+
+    def test_stats_endpoint_reports_missing_agent(self):
+        with (
+            patch("qnx_box.server.load_project", return_value={"target": {}}),
+            patch("qnx_box.server.resolve_architecture", return_value="x86_64"),
+            patch("qnx_box.server.discover_sdp", return_value="sdp"),
+            patch(
+                "qnx_box.server.ensure_target_agent",
+                side_effect=RuntimeError("QNX compiler variant unavailable"),
+            ),
+        ):
+            response = self.client.get("/api/stats")
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn(
+            "QNX compiler variant unavailable",
+            response.get_json()["error"],
+        )
 
     def test_status_returns_live_vm_fields(self):
         manager = MagicMock()

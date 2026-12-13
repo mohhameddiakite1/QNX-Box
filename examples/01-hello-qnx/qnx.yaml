@@ -1,7 +1,7 @@
 project:
   name: 01-hello-qnx
 target:
-  arch: auto
+  arch: aarch64le
   cpus: 2
   memory: 1G
   extra_qemu_args: []

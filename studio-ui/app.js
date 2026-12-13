@@ -87,13 +87,20 @@ function setActionsBusy(busy) {
 async function runAction(button) {
   const body = button.dataset.mode ? { mode: button.dataset.mode } : {};
   const label = button.textContent.trim();
+  const telemetry = document.querySelector("#telemetry");
+  const isExecution = button.dataset.action === "/api/run";
+  const isStats = button.dataset.action === "/api/stats";
+  if (isExecution || isStats) {
+    telemetry.textContent = isStats ? "Loading process statistics..." : "Waiting for telemetry...";
+  }
   setActionsBusy(true);
   button.classList.add("is-busy");
   try {
+    const method = button.dataset.method || "POST";
     const response = await fetch(button.dataset.action, {
-      method: "POST",
+      method,
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
+      ...(method === "GET" ? {} : { body: JSON.stringify(body) }),
     });
     const result = await response.json();
     // Detailed output (compiler blocks, program stdout/stderr) arrives on
@@ -105,14 +112,26 @@ async function runAction(button) {
     } else {
       appendTerminal(`[studio] ${label} finished: success=${result.success !== false}\n`);
     }
-    if (result.telemetry) {
-      document.querySelector("#telemetry").textContent = JSON.stringify(result.telemetry, null, 2);
+    if (result.error && (isExecution || isStats)) {
+      telemetry.textContent = "Telemetry unavailable.";
+    } else if (isStats) {
+      telemetry.textContent = JSON.stringify(result, null, 2);
+    } else if (isExecution) {
+      telemetry.textContent = result.telemetry
+        ? JSON.stringify(result.telemetry, null, 2)
+        : result.telemetry_warning || "Telemetry unavailable for this run.";
+      if (result.telemetry_warning) {
+        appendTerminal(`[studio] ${result.telemetry_warning}\n`);
+      }
     }
     if (button.dataset.action === "/api/stop" && result.success) {
       finishShellUI();
     }
   } catch (error) {
     appendTerminal(`[studio] ${label} request failed: ${error}\n`);
+    if (isExecution || isStats) {
+      telemetry.textContent = "Telemetry unavailable.";
+    }
   } finally {
     setActionsBusy(false);
     button.classList.remove("is-busy");

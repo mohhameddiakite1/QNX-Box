@@ -247,6 +247,7 @@ class VmLifecycleTests(unittest.TestCase):
             "stdout": "finished\n",
             "stderr": "",
             "telemetry": None,
+            "telemetry_warning": None,
             "interactive": False,
             "vm": {"pid": 123, "ssh_port": 2222},
         }
