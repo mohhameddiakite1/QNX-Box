@@ -23,11 +23,10 @@ Complete the cross-platform core and CLI for QNX 8.0 build, run, test, and CI wo
 - **VERIFIED:** CI workflow export in [ci_generator.py](qnx_box/core/ci_generator.py), including CLI and Flask API wiring plus generated-YAML validation.
 
 ## Decisions
-- Use Python 3.11+, Conda `qnx-box-env`, `requirements.txt`, and classic `setup.py`; do not use `uv` or `pyproject.toml`.
 - Keep orchestration in `qnx_box/core/`, with thin CLI and Flask integration.
 - Prioritize native Windows, then Linux, then macOS Docker.
 - Use QNX 8.0 `x86_64` or `aarch64le`, `nto*-readelf`, QEMU, Paramiko, and SFTP.
-- Preserve target exit codes and clean up QEMU in `--ci` mode.
+
 
 ## Next Steps
 1. Get confirmation of the Linux build/run/test path against the current code.
