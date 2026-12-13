@@ -3,7 +3,7 @@
 ## 1. High-Level Project Overview
 
 **What It Is:**  
-**QNX-Box** is a cross-platform CLI runner and local **Flask Web Control Studio** that gives QNX 8.0 development the simplicity of `docker compose` or `cargo run`. Developers define their project once in `qnx.yaml`, and `QNX-Box` handles cross-compilation, `.so` library bundling, QEMU virtual machine management, SSH deployment, microsecond profiling, and GitHub Actions CI/CD across **Windows, Linux, and macOS (Intel & Apple Silicon)**.
+**QNX-Box** is a cross-platform CLI runner and local **Flask Web Control Studio** that gives QNX 8.0 development the simplicity of `docker compose` or `cargo run`. Developers define their project once in `qnx.yaml`, and `QNX-Box` handles cross-compilation, `.so` library bundling, QEMU virtual machine management, SSH deployment, microsecond profiling, and GitHub Actions CI/CD across **Windows, Linux, and macOS**. On macOS, the x86_64 workflow has been verified on an Intel Mac; Apple Silicon and ARM VMs remain unverified.
 
 ### Core Problem Solved
 * **Platform Fragmentation:** Windows and Linux have native QNX SDP 8.0 tools (`qcc`, `mkqnximage`), whereas macOS requires a Linux Docker build container. `QNX-Box` abstracts this away behind a single declarative configuration.
@@ -12,7 +12,7 @@
 
 ### How the Pieces Fit Together
 1. **Declarative Config (`qnx.yaml`):** Auto-generated via `qnx-box init` for CMake, Makefile, or single-file C/C++ projects.
-2. **Cross-Platform Core Engine (`qnx_box/core/`):** Automatically selects native `qnxsdp-env` + `qcc` on Windows/Linux or a persistent Ubuntu+SDP Docker container on macOS, resolves `.so` dependencies via `nto*-readelf`, boots/reuses a headless QEMU QNX 8.0 VM, and deploys binaries over SFTP/SSH.
+2. **Cross-Platform Core Engine (`qnx_box/core/`):** Automatically selects native `qnxsdp-env` + `qcc` on Windows/Linux or an existing user-prepared QNX Docker container on macOS, resolves `.so` dependencies via `nto*-readelf`, boots/reuses a headless QEMU QNX 8.0 VM, and deploys binaries over SFTP/SSH. On macOS, QEMU runs on the host; QNX-Box does not install or license the SDP.
 3. **Native QNX Target Helper (`qnx-agent`):** A lightweight C program running inside QNX 8.0 that wraps user apps (`--exec`) to record exact hardware execution time (`ClockCycles()`) and reads `/proc` kernel process stats (`DCMD_PROC_INFO`).
 4. **Flask Web Control Studio (`studio-ui/`):** A local web dashboard wrapping the core engine with one-click **Build**, **Run**, **Test**, live terminal log streaming (SSE), QNX telemetry cards, and a **GitHub Actions YAML Exporter**.
 
@@ -36,7 +36,7 @@
 #### 2. Cross-Platform Compiler Drivers (`qnx_box/core/compilers/`)
 - [ ] Build `WindowsCompiler` (`cmd.exe` + `qnxsdp-env.bat` + `qcc`).
 - [ ] Build `LinuxCompiler` (`bash` + `source qnxsdp-env.sh` + `qcc`) for Linux desktops and provisioned self-hosted GitHub Actions runners.
-- [ ] Export Linux QNX SDP 8.0 + `~/.qnx` license into a `qnx-sdp-800` Docker image and build `MacDockerCompiler` (verify via Docker Desktop on Windows, then test on 2020 Intel Mac).
+- [x] Reuse an existing user-prepared QNX Docker container for macOS builds; verify x86_64 build, run, and test on an Intel Mac. Apple Silicon and ARM VM verification remain outstanding.
 
 #### 3. ELF Shared Library Bundler (`qnx_box/core/bundler.py`)
 - [ ] Run `ntox86_64-readelf -d` (or `ntoaarch64-readelf -d`) on compiled binaries to extract `NEEDED` `.so` libraries.

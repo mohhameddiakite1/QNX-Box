@@ -12,7 +12,7 @@ workflow support.
 |---|---|
 | Windows | Working and verified for x86_64 (Intel/AMD) and aarch64le (Arm) targets |
 | Linux | Implemented; awaiting confirmation |
-| macOS | Under development |
+| macOS | x86_64 build, run, and test verified on an Intel Mac; Apple Silicon and ARM VMs not yet verified |
 
 See the [roadmap](doc/QNX-Box_Roadmap-v2.md#current-task-status) for the status
 of the project's major tasks.
@@ -25,6 +25,8 @@ of the project's major tasks.
 4. QNX-Box runs the program and shows its output and execution time.
 
 You can use the command line or the local Web Studio to build and run projects.
+On macOS, QNX-Box builds inside an existing Docker container and runs QEMU
+on your Mac.
 
 ## What you need
 
@@ -32,6 +34,34 @@ You can use the command line or the local Web Studio to build and run projects.
   target files; QNX-Box does not include the SDP.
 - **QEMU**, used to run the QNX virtual machine.
 - **Python 3.11 or newer**.
+
+On macOS, you also need **Docker** running and an existing container with QNX
+SDP 8.0 installed and licensed. Mount your project folder into the container
+with write access. The container can be stopped; QNX-Box starts it when needed.
+It must not be configured for Docker auto-removal. QNX-Box does not install or
+activate the SDP or manage your license.
+
+### macOS: prepare the container
+
+Your container needs the QNX SDP x86_64 tools (`qcc` and `ntox86_64-readelf`)
+and target libraries, Bash, and standard Linux utilities. The included example
+also needs CMake 3.20 or newer and Ninja; Makefile projects need `make`. To
+generate a QNX image, the container also needs `mkqnximage`.
+
+For an existing **Ubuntu or Debian** container, replace `my-qnx-container`
+with its name and run these commands in your Mac terminal:
+
+```bash
+docker ps -a
+docker start my-qnx-container
+docker exec -u root my-qnx-container apt-get update
+docker exec -u root my-qnx-container apt-get install -y bash coreutils findutils cmake ninja-build make
+docker exec my-qnx-container cmake --version
+```
+
+For another Linux distribution, use its package manager. These commands do not
+install or activate QNX SDP. Starting the container yourself leaves it running;
+stop it with `docker stop my-qnx-container` when you no longer need it.
 
 ## Get started
 
@@ -48,14 +78,14 @@ py -3.11 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 ```
 
-On Linux, use:
+On Linux or macOS, use:
 
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
 ```
 
-Then, from the repository root on either platform, install QNX-Box:
+Then, from the repository root, install QNX-Box:
 
 ```bash
 python -m pip install -r requirements.txt
@@ -67,7 +97,9 @@ Once installed, the `qnx-box` command is available in that environment.
 ### 2. Run the included example
 
 The `01-hello-qnx` sample is the simplest end-to-end check. It builds a QNX
-program, runs it in QEMU, and prints information from the QNX system:
+program, runs it in QEMU, and prints information from the QNX system.
+
+On Windows:
 
 ```powershell
 cd examples\01-hello-qnx
@@ -75,12 +107,41 @@ qnx-box build
 qnx-box run
 ```
 
-Run its automated smoke test with `qnx-box test`. The sample's `qnx.yaml`
-selects the target architecture; make sure your QNX SDP and QEMU installation
-include support for that target.
+On Linux, use the same commands with `cd examples/01-hello-qnx`.
+
+On macOS, first choose the container for this project:
+
+```bash
+cd examples/01-hello-qnx
+qnx-box init
+```
+
+Enter the name or ID of your existing container when prompted. QNX-Box saves
+your choice in the existing `qnx.yaml`. If a container is already configured,
+`init` leaves it unchanged and does not prompt. For this x86_64 walkthrough,
+open `qnx.yaml` and change the `arch` line under `target`:
+
+```yaml
+target:
+  arch: x86_64
+```
+
+Keep the other settings, then run:
+
+```bash
+qnx-box build
+qnx-box run
+qnx-box test
+```
+
+`qnx-box test` runs the example's automated smoke test. On Windows or Linux,
+you can run it from the example directory too. Your QNX SDP and QEMU installation
+must support the architecture selected in `qnx.yaml`.
 
 For a different project, run `qnx-box init` in its directory to create a
 starter `qnx.yaml`, then edit the generated build and run commands as needed.
+On macOS, `init` also offers to add a container to an existing project that
+does not already have one configured.
 
 ### 3. Open the Web Studio (optional)
 
@@ -94,6 +155,48 @@ Open <http://127.0.0.1:5050>. The Studio provides Build, Run, and Test actions,
 live output, QEMU status controls, a browser-based SSH shell, execution-time
 measurements, and CI workflow export. It works with the project in the
 directory where you start it.
+
+---
+
+## macOS container settings
+
+Normally, entering your container name during `qnx-box init` is all you need.
+QNX-Box finds your project through the container's existing mount and looks for
+the QNX environment script inside the container.
+
+If QNX-Box cannot find that script, add `sdp_env` under the existing `docker`
+section in your project's `qnx.yaml`. Keep your container name and replace
+the example path with the script's absolute path **inside the container**:
+
+```yaml
+docker:
+  container: my-qnx-container
+  sdp_env: /path/to/qnxsdp-env.sh
+```
+
+QNX-Box stops a container it started after it is no longer needed. If the
+container was already running, QNX-Box leaves it running and tells you.
+
+### Optional: select a container for the current terminal
+
+You do not need an environment variable when your project has a container
+saved in `qnx.yaml`. To temporarily use a different container for commands
+run from your Mac terminal, use:
+
+```bash
+export QNX_BOX_DOCKER_CONTAINER=my-qnx-container
+```
+
+While this variable is set, QNX-Box uses that container instead of the one
+saved in `qnx.yaml`, for projects run from that terminal. To go back to each
+project's saved container, run:
+
+```bash
+unset QNX_BOX_DOCKER_CONTAINER
+```
+
+The variable can also be set in a CI runner's environment when there is no
+interactive prompt.
 
 ---
 
@@ -206,8 +309,8 @@ jobs:
 
 `runs-on` selects a self-hosted runner with both the `self-hosted` label and a
 label matching the GitHub username that triggered the workflow. The runner
-must be online and have access to QNX SDP, its license, QEMU, and the required
-QNX environment variables. Change `working-directory` to the project folder
+must be online and have access to QNX SDP, its license, and QEMU. Change
+`working-directory` to the project folder
 that contains the `qnx.yaml` you want to test. `qnx-box test` builds and runs
 that project's test command in QEMU and stops the VM afterward.
 
@@ -215,8 +318,15 @@ that project's test command in QEMU and stops the VM afterward.
 
 1. In your repository, open **Settings → Actions → Runners → New self-hosted runner**.
 2. Follow GitHub's setup instructions and add your GitHub username as a runner label.
-3. Ensure the runner service can access QNX SDP 8.0 and its license, QEMU on `PATH`,
-   and the QNX environment (`QNX_BASE`, `QNX_SDP_PATH`, or `QNX_TARGET`).
+3. Ensure the runner service can access QNX SDP 8.0 and its license and QEMU on
+   `PATH`. On Windows and Linux, also configure the QNX environment
+   (`QNX_BASE`, `QNX_SDP_PATH`, or `QNX_TARGET`).
+
+On a macOS runner, the SDP must be set up and licensed inside the existing
+container, and the checkout must be in a writable bind mount. The runner
+service needs access to Docker and host QEMU. Set `docker.container` in the
+project's `qnx.yaml` or `QNX_BOX_DOCKER_CONTAINER` in the runner service's
+environment; CI does not prompt for a container.
 
 To share one runner, change `runs-on` in the generated workflow to
 `[self-hosted]`. Restrict that runner to the intended repository.
