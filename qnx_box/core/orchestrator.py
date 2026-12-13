@@ -7,9 +7,14 @@ from pathlib import Path
 from typing import Any
 
 from qnx_box.core.build import BuildError, build_project
-from qnx_box.core.config import ConfigError, load_project
+from qnx_box.core.config import (
+    ConfigError,
+    load_project,
+    resolve_architecture,
+)
 from qnx_box.core.deployer import DeployError, Deployer
 from qnx_box.core.qemu_manager import QemuError, QemuManager
+from qnx_box.core.target_agent import TargetAgentError, ensure_target_agent
 
 
 class RunError(RuntimeError):
@@ -32,7 +37,9 @@ def _read_telemetry(path: Path) -> dict[str, Any] | None:
         return None
     try:
         value = json.loads(path.read_text(encoding="utf-8"))
-        return value if isinstance(value, dict) else None
+        if not isinstance(value, dict):
+            raise RunError("Target telemetry must contain a JSON object")
+        return value
     except (OSError, json.JSONDecodeError) as exc:
         raise RunError(f"Could not parse target telemetry: {exc}") from exc
 
@@ -60,15 +67,19 @@ def _execute_project(
         )
         deployer.connect()
 
-        agent_candidates = (
-            project_path / "target-agent" / "bin" / "qnx-agent",
-            project_path.parent / "target-agent" / "bin" / "qnx-agent",
-            project_path.parent.parent / "target-agent" / "bin" / "qnx-agent",
-        )
-        agent_path = next(
-            (candidate for candidate in agent_candidates if candidate.is_file()),
-            None,
-        )
+        agent_path: Path | None = None
+        telemetry_warning: str | None = None
+        try:
+            agent_path = ensure_target_agent(
+                project_path,
+                resolve_architecture(config),
+                build_result.get("sdp"),
+            )
+        except TargetAgentError as exc:
+            telemetry_warning = (
+                f"Telemetry unavailable: {exc}; running the application directly."
+            )
+
         deployed = deployer.deploy(
             artifact_path=build_result["artifact"],
             bundle_dir=build_result["bundle_dir"],
@@ -103,14 +114,20 @@ def _execute_project(
             remote_lib_dir=deployed["remote_lib_dir"],
             interactive=interactive,
             on_activity=refresh_activity,
+            remote_agent=deployed.get("remote_agent") or None,
         )
 
-        telemetry_path = project_path / ".qnx-box" / "telemetry.json"
-        remote_telemetry = f"{deployed['remote_dir']}/telemetry.json"
-        if deployer.retrieve(remote_telemetry, telemetry_path):
-            telemetry = _read_telemetry(telemetry_path)
-        else:
-            telemetry = None
+        telemetry = None
+        if deployed.get("remote_agent"):
+            telemetry_path = project_path / ".qnx-box" / "telemetry.json"
+            remote_telemetry = f"{deployed['remote_dir']}/telemetry.json"
+            if deployer.retrieve(remote_telemetry, telemetry_path):
+                telemetry = _read_telemetry(telemetry_path)
+            else:
+                telemetry_warning = (
+                    "Telemetry unavailable: qnx-agent ran but did not produce "
+                    "telemetry.json."
+                )
 
         return {
             "success": int(execution["exit_code"]) == 0,
@@ -118,6 +135,7 @@ def _execute_project(
             "stdout": str(execution["stdout"]),
             "stderr": str(execution["stderr"]),
             "telemetry": telemetry,
+            "telemetry_warning": telemetry_warning,
             "vm": vm_state,
             "interactive": bool(execution.get("interactive", False)),
             "artifact": build_result["artifact"],

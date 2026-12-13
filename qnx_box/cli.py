@@ -126,6 +126,8 @@ def main(argv: list[str] | None = None) -> int:
                 print(result["stdout"], end="")
             if result["telemetry"] is not None:
                 print(f"Telemetry: {result['telemetry']}")
+            if result.get("telemetry_warning"):
+                print(result["telemetry_warning"])
             if args.command == "run" and result.get("vm"):
                 vm = result["vm"]
                 print(

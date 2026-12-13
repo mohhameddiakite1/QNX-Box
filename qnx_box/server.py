@@ -1,5 +1,6 @@
 """Flask Web Control Studio and REST/SSE API."""
 
+import json
 import platform
 import queue
 import secrets
@@ -23,6 +24,7 @@ from qnx_box.core.config import (
 from qnx_box.core.deployer import Deployer, DeployError
 from qnx_box.core.orchestrator import RunError, run_project, test_project
 from qnx_box.core.qemu_manager import QemuError, QemuManager
+from qnx_box.core.target_agent import ensure_target_agent
 
 # The Studio controls the project in the directory it was launched from;
 # every core call is relative to the current directory (see README).
@@ -391,7 +393,53 @@ def create_app() -> Flask:
 
     @app.get("/api/stats")
     def stats():
-        return jsonify({"processes": []})
+        def _read_stats() -> dict[str, Any]:
+            config = load_project(PROJECT_DIR)
+            architecture = resolve_architecture(config)
+            sdp_path = discover_sdp(PROJECT_DIR, config)
+            agent_path = ensure_target_agent(
+                PROJECT_DIR,
+                architecture,
+                sdp_path,
+            )
+
+            manager = QemuManager(PROJECT_DIR)
+            vm = manager.ensure_vm()
+            deployer = Deployer(ssh_port=int(vm["ssh_port"]))
+            try:
+                deployer.connect()
+                remote_agent = deployer.deploy_agent(agent_path)
+                execution = deployer.execute(
+                    remote_agent,
+                    args=("--stats",),
+                    timeout_sec=15,
+                    on_activity=lambda: manager.touch_activity(
+                        str(vm.get("token", ""))
+                    ),
+                )
+                if int(execution["exit_code"]) != 0:
+                    detail = str(execution.get("stderr", "")).strip()
+                    raise RunError(
+                        "qnx-agent --stats failed"
+                        + (f": {detail}" if detail else "")
+                    )
+                try:
+                    snapshot = json.loads(str(execution["stdout"]))
+                except (KeyError, json.JSONDecodeError) as exc:
+                    raise RunError(
+                        f"Could not parse qnx-agent stats output: {exc}"
+                    ) from exc
+                if (
+                    not isinstance(snapshot, dict)
+                    or not isinstance(snapshot.get("processes"), list)
+                    or not isinstance(snapshot.get("process_count"), int)
+                ):
+                    raise RunError("qnx-agent returned an invalid stats document")
+                return {"success": True, **snapshot}
+            finally:
+                deployer.close()
+
+        return _run_job("stats", _read_stats)
 
     @app.post("/api/export-ci")
     def export_ci():

@@ -402,17 +402,44 @@ class QemuManager:
         log_path = log_dir / f"qemu-{self.architecture}.log"
         serial_log_path = log_dir / f"qemu_serial-{uuid.uuid4().hex}.log"
 
+        if self.architecture == "aarch64le":
+            machine_args = [
+                "-machine",
+                "virt-5.2",
+                "-cpu",
+                "cortex-a57",
+                "-smp",
+                str(cpus),
+            ]
+            disk_args = [
+                "-drive",
+                f"file={disk},if=none,id=drv0",
+                "-device",
+                "virtio-blk-device,drive=drv0",
+            ]
+            network_device = "virtio-net-device"
+            random_args = [
+                "-object",
+                "rng-builtin,id=rng0",
+                "-device",
+                "virtio-rng-device,rng=rng0",
+            ]
+        else:
+            machine_args = ["-smp", str(cpus), "-cpu", "max"]
+            disk_args = [
+                "-drive",
+                f"file={disk},if=ide,id=drv0",
+            ]
+            network_device = "virtio-net-pci"
+            random_args = []
+
         # QNX boots from ifs.bin while disk-qemu.vmdk holds the writable image.
         command = [
             qemu,
-            "-smp",
-            str(cpus),
-            "-cpu",
-            "max",
+            *machine_args,
             "-m",
             memory,
-            "-drive",
-            f"file={disk},if=ide,id=drv0",
+            *disk_args,
             "-kernel",
             str(kernel),
             "-nographic",
@@ -423,7 +450,8 @@ class QemuManager:
             "-netdev",
             f"user,id=net0,hostfwd=tcp:127.0.0.1:{port}-:22",
             "-device",
-            "virtio-net-pci,netdev=net0",
+            f"{network_device},netdev=net0",
+            *random_args,
             *[str(argument) for argument in extra_args],
         ]
 
