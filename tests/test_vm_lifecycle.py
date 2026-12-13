@@ -18,6 +18,15 @@ from qnx_box.core.vm_watchdog import run_watchdog
 
 
 class VmLifecycleTests(unittest.TestCase):
+    def test_exited_child_is_not_treated_as_running(self):
+        manager = object.__new__(QemuManager)
+        with (
+            patch("qnx_box.core.qemu_manager.os.waitpid", return_value=(321, 0)),
+            patch("qnx_box.core.qemu_manager.os.kill") as kill,
+        ):
+            self.assertFalse(manager.is_pid_alive(321))
+        kill.assert_not_called()
+
     def test_idle_timeout_config_must_be_non_negative(self):
         project = {
             "project": {"name": "idle-test"},

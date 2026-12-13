@@ -1,14 +1,20 @@
 """Discovery helpers for the native QNX target agent."""
 
 import platform
+import shlex
+import shutil
+import tempfile
 from pathlib import Path
 
+from qnx_box.core.compilers.mac_docker import MacDockerCompiler
 from qnx_box.core.compilers.windows import WindowsCompiler
 from qnx_box.core.config import (
     ARCHITECTURES,
     ConfigError,
     discover_sdp,
+    load_project,
 )
+from qnx_box.core.mac_container import ContainerLease
 
 
 class TargetAgentError(RuntimeError):
@@ -87,15 +93,18 @@ def ensure_target_agent(
         )
 
     host = platform.system()
-    if host != "Windows":
+    if host not in ("Windows", "Darwin"):
         raise TargetAgentError(
-            f"Automatic agent builds are currently supported only on Windows, "
+            f"Automatic agent builds are currently supported only on Windows and macOS, "
             f"not {host}; "
             "build the matching target-agent binary and retry"
         )
 
     try:
-        sdp = Path(sdp_path) if sdp_path is not None else discover_sdp(project_path)
+        sdp = (
+            None if host == "Darwin" else
+            Path(sdp_path) if sdp_path is not None else discover_sdp(project_path)
+        )
     except ConfigError as exc:
         raise TargetAgentError(f"Could not locate QNX SDP for the agent: {exc}") from exc
 
@@ -116,7 +125,24 @@ def ensure_target_agent(
     )
 
     try:
-        exit_code = WindowsCompiler().build(str(project_path), command, sdp)
+        if host == "Darwin":
+            compiler = MacDockerCompiler(load_project(project_path))
+            with ContainerLease(compiler):
+                with tempfile.TemporaryDirectory(
+                    prefix="agent-source-", dir=str(project_path / ".qnx-box")
+                ) as source_dir:
+                    staged_source = Path(source_dir) / "main.c"
+                    shutil.copy2(source, staged_source)
+                    relative_source = staged_source.relative_to(project_path)
+                    relative_output = temporary_agent.relative_to(project_path)
+                    mac_command = (
+                        f"qcc {qcc_flag} -O2 -Wall -Wextra "
+                        f"{shlex.quote(str(relative_source))} "
+                        f"-o {shlex.quote(str(relative_output))}"
+                    )
+                    exit_code = compiler.build(str(project_path), mac_command)
+        else:
+            exit_code = WindowsCompiler().build(str(project_path), command, sdp)
     except (ConfigError, OSError, RuntimeError) as exc:
         try:
             temporary_agent.unlink(missing_ok=True)

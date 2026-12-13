@@ -55,7 +55,10 @@ def _execute_project(
     except ConfigError as exc:
         raise RunError(str(exc)) from exc
 
-    build_result = build_project(project_path)
+    try:
+        build_result = build_project(project_path)
+    except (BuildError, ConfigError, OSError, RuntimeError) as exc:
+        raise RunError(str(exc)) from exc
     manager = QemuManager(project_path)
     vm_state: dict[str, Any] | None = None
     deployer: Deployer | None = None

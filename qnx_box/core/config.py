@@ -1,8 +1,12 @@
 """qnx.yaml loading, SDP discovery, and project initialization."""
 
+import copy
+import json
 import math
 import os
 import platform
+import stat
+import tempfile
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -235,6 +239,110 @@ set(CMAKE_CXX_COMPILER_TARGET {compiler_target})
 """
     toolchain_path.write_text(toolchain, encoding="utf-8")
     return toolchain_path
+
+
+def configure_docker_container(project_dir: str | Path, container: str) -> None:
+    """Add an unconfigured Docker container without rewriting existing YAML."""
+    container = container.strip()
+    if not container or "\x00" in container or "\n" in container or "\r" in container:
+        raise ConfigError("Docker container name or ID must be non-empty text on one line")
+
+    path = (Path(project_dir) / "qnx.yaml").resolve()
+    try:
+        with path.open("r", encoding="utf-8", newline="") as stream:
+            original = stream.read()
+        config = yaml.safe_load(original)
+        document = yaml.compose(original, Loader=yaml.SafeLoader)
+    except yaml.YAMLError as exc:
+        raise ConfigError(f"Invalid YAML in {path}: {exc}") from exc
+
+    if not isinstance(config, dict) or not isinstance(document, yaml.MappingNode):
+        raise ConfigError("qnx.yaml must contain a YAML mapping")
+    validate_project(config)
+    docker = config.get("docker")
+    if docker is not None and not isinstance(docker, dict):
+        raise ConfigError("docker must be a mapping")
+    if isinstance(docker, dict):
+        current = docker.get("container")
+        if current is not None and not isinstance(current, str):
+            raise ConfigError("docker.container must be a string")
+        if isinstance(current, str) and current.strip():
+            raise ConfigError("docker.container is already configured; qnx.yaml was not changed")
+
+    expected = copy.deepcopy(config)
+    expected["docker"] = copy.deepcopy(docker) if docker is not None else {}
+    expected["docker"]["container"] = container
+    quoted = json.dumps(container, ensure_ascii=False)
+    newline = "\r\n" if "\r\n" in original else "\n"
+    docker_nodes = [
+        value for key, value in document.value
+        if isinstance(key, yaml.ScalarNode) and key.value == "docker"
+    ]
+    docker_node = docker_nodes[-1] if docker_nodes else None
+
+    if docker_node is None:
+        if document.flow_style:
+            position = document.end_mark.index - 1
+            insertion = (", " if document.value else "") + f"docker: {{container: {quoted}}}"
+        else:
+            position = document.end_mark.index
+            prefix = "" if position == 0 or original[position - 1] in "\r\n" else newline
+            insertion = f"{prefix}docker:{newline}  container: {quoted}{newline}"
+        updated = original[:position] + insertion + original[position:]
+    elif isinstance(docker_node, yaml.MappingNode):
+        container_nodes = [
+            value for key, value in docker_node.value
+            if isinstance(key, yaml.ScalarNode) and key.value == "container"
+        ]
+        if container_nodes:
+            value_node = container_nodes[-1]
+            position = value_node.start_mark.index
+            prefix = "" if position == 0 or original[position - 1].isspace() else " "
+            updated = (
+                original[:position] + prefix + quoted
+                + original[value_node.end_mark.index:]
+            )
+        elif docker_node.flow_style:
+            position = docker_node.end_mark.index - 1
+            insertion = (", " if docker_node.value else "") + f"container: {quoted}"
+            updated = original[:position] + insertion + original[position:]
+        else:
+            position = docker_node.end_mark.index
+            indent = docker_node.value[0][0].start_mark.column
+            prefix = "" if position == 0 or original[position - 1] in "\r\n" else newline
+            insertion = f"{prefix}{' ' * indent}container: {quoted}{newline}"
+            updated = original[:position] + insertion + original[position:]
+    elif docker is None:
+        position = docker_node.start_mark.index
+        prefix = "" if position == 0 or original[position - 1].isspace() else " "
+        updated = (
+            original[:position] + prefix + f"{{container: {quoted}}}"
+            + original[docker_node.end_mark.index:]
+        )
+    else:
+        raise ConfigError("Cannot safely update docker settings; edit qnx.yaml manually")
+
+    try:
+        if yaml.safe_load(updated) != expected:
+            raise ConfigError("Cannot safely update docker settings; edit qnx.yaml manually")
+    except yaml.YAMLError as exc:
+        raise ConfigError("Cannot safely update docker settings; edit qnx.yaml manually") from exc
+
+    temporary_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", newline="", dir=path.parent, delete=False,
+        ) as stream:
+            temporary_path = Path(stream.name)
+            stream.write(updated)
+        temporary_path.chmod(stat.S_IMODE(path.stat().st_mode))
+        with path.open("r", encoding="utf-8", newline="") as stream:
+            if stream.read() != original:
+                raise ConfigError("qnx.yaml changed while configuring Docker; retry init")
+        temporary_path.replace(path)
+    finally:
+        if temporary_path is not None:
+            temporary_path.unlink(missing_ok=True)
 
 
 def init_project(project_dir: str | Path = ".") -> dict[str, Any]:
