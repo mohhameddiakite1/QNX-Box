@@ -1,6 +1,8 @@
 """Command-line entrypoint for QNX-Box."""
 
 import argparse
+import os
+import platform
 import sys
 
 
@@ -31,18 +33,69 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
 
     if args.command == "init":
-        from qnx_box.core.config import ConfigError, init_project
+        from qnx_box.core.config import (
+            ConfigError,
+            configure_docker_container,
+            init_project,
+        )
 
         try:
             result = init_project(".")
             if result["created"]:
                 print("Initialized qnx.yaml")
-            else:
+            updated = False
+            if platform.system() == "Darwin":
+                docker = result["config"].get("docker")
+                if docker is not None and not isinstance(docker, dict):
+                    raise ConfigError("docker must be a mapping")
+                current = docker.get("container") if docker else None
+                if current is not None and not isinstance(current, str):
+                    raise ConfigError("docker.container must be a string")
+                override = os.environ.get("QNX_BOX_DOCKER_CONTAINER", "")
+                if not current or not current.strip():
+                    current = None
+                    if sys.stdin.isatty():
+                        try:
+                            container = input(
+                                "Existing Docker container name or ID "
+                                "(leave blank to configure later): "
+                            ).strip()
+                        except EOFError:
+                            container = ""
+                        if container:
+                            configure_docker_container(".", container)
+                            print("Saved Docker container in qnx.yaml")
+                            current = container
+                            updated = True
+                        else:
+                            print("No Docker container saved.")
+                    if not current and not override:
+                        print(
+                            "Set docker.container in qnx.yaml or "
+                            "QNX_BOX_DOCKER_CONTAINER before building on macOS."
+                        )
+                if override:
+                    if not override.strip():
+                        print(
+                            "Warning: QNX_BOX_DOCKER_CONTAINER is blank and will "
+                            "prevent macOS builds; unset it or supply a container."
+                        )
+                    elif not current:
+                        print("Using QNX_BOX_DOCKER_CONTAINER for macOS builds.")
+                    elif override.strip() != current.strip():
+                        print(
+                            "Note: QNX_BOX_DOCKER_CONTAINER overrides "
+                            "the saved container."
+                        )
+            if not result["created"] and not updated:
                 print("qnx.yaml already exists; left unchanged")
             return 0
-        except ConfigError as exc:
+        except (ConfigError, OSError) as exc:
             print(f"init: {exc}")
             return 1
+        except KeyboardInterrupt:
+            print("\ninit cancelled")
+            return 130
 
     if args.command == "studio":
         from qnx_box.server import create_app
@@ -106,7 +159,7 @@ def main(argv: list[str] | None = None) -> int:
                     + ", ".join(result["unresolved_dependencies"])
                 )
             return 0
-        except (ConfigError, BuildError) as exc:
+        except (ConfigError, BuildError, OSError) as exc:
             print(f"build: {exc}")
             return 1
 

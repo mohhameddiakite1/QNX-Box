@@ -4,6 +4,7 @@ import ctypes
 import json
 import os
 import platform
+import shlex
 import shutil
 import signal
 import socket
@@ -16,11 +17,14 @@ from pathlib import Path
 from typing import Any
 
 from qnx_box.core.config import (
+    ConfigError,
     discover_sdp,
     get_arch_tools,
     load_project,
     resolve_architecture,
 )
+from qnx_box.core.compilers.mac_docker import MacDockerCompiler
+from qnx_box.core.mac_container import ContainerLease, release_vm_container
 
 
 class QemuError(RuntimeError):
@@ -36,6 +40,7 @@ class QemuManager:
         state_path: str | Path | None = None,
     ) -> None:
         self.project_dir = Path(project_dir).resolve() if project_dir else None
+        self._mac_compiler: MacDockerCompiler | None = None
         self.config = (
             load_project(self.project_dir)
             if self.project_dir is not None
@@ -103,6 +108,12 @@ class QemuManager:
             finally:
                 close_handle(handle)
 
+        try:
+            waited, _ = os.waitpid(pid, os.WNOHANG)
+            if waited == pid:
+                return False
+        except ChildProcessError:
+            pass
         try:
             os.kill(pid, 0)
             return True
@@ -237,6 +248,22 @@ class QemuManager:
             return state
 
         if state:
+            container = state.get("container")
+            token = state.get("token")
+            if isinstance(container, dict) and isinstance(token, str):
+                if (
+                    isinstance(pid, int)
+                    and self.is_pid_alive(pid)
+                    and self.is_qemu_process(pid, state.get("qemu"))
+                ):
+                    raise QemuError(
+                        "The tracked QEMU VM is still running but is not ready; "
+                        "stop it before starting another VM"
+                    )
+                try:
+                    release_vm_container(container, token)
+                except (ConfigError, OSError) as exc:
+                    raise QemuError(f"Could not release QNX container: {exc}") from exc
             self.state_path.unlink(missing_ok=True)
         return None
 
@@ -256,7 +283,7 @@ class QemuManager:
 
     def _resolve_image_files(self, image_path: Path) -> tuple[Path, Path]:
         if image_path.is_dir():
-            disk = image_path / "disk-qemu.vmdk"
+            disk = self._disk_path(image_path)
             kernel = image_path / "ifs.bin"
         elif image_path.is_file():
             disk = image_path.resolve()
@@ -271,8 +298,15 @@ class QemuManager:
             raise QemuError(f"QNX kernel image not found: {kernel}")
         return disk.resolve(), kernel.resolve()
 
+    def _disk_path(self, directory: Path) -> Path:
+        vmdk = directory / "disk-qemu.vmdk"
+        if platform.system() != "Darwin":
+            return vmdk
+        raw = directory / "disk-qemu"
+        return raw if raw.is_file() else vmdk
+
     def _resolve_cached_image(self, cache_dir: Path) -> tuple[Path, Path]:
-        disk = cache_dir / "output" / "disk-qemu.vmdk"
+        disk = self._disk_path(cache_dir / "output")
         kernel = cache_dir / "output" / "ifs.bin"
         if disk.is_file() and kernel.is_file():
             return disk.resolve(), kernel.resolve()
@@ -280,19 +314,29 @@ class QemuManager:
         if cache_dir.exists():
             shutil.rmtree(cache_dir)
 
-        sdp_path = discover_sdp(self.project_dir, self.config)
+        sdp_path = (
+            None if platform.system() == "Darwin"
+            else discover_sdp(self.project_dir, self.config)
+        )
         self._build_image(cache_dir, sdp_path)
+        disk = self._disk_path(cache_dir / "output")
         if not disk.is_file() or not kernel.is_file():
             raise QemuError(
                 f"mkqnximage did not create the cached image in {cache_dir}"
             )
         return disk.resolve(), kernel.resolve()
 
-    def _build_image(self, cache_dir: Path, sdp_path: Path) -> None:
+    def _build_image(self, cache_dir: Path, sdp_path: Path | None) -> None:
         """Build in an empty staging directory, then promote a complete image."""
         image_root = cache_dir.parent
         image_root.mkdir(parents=True, exist_ok=True)
-        staging_dir = image_root / f".{self.architecture}.staging-{uuid.uuid4().hex}"
+        staging_root = (
+            self.project_dir / ".qnx-box"
+            if platform.system() == "Darwin" and self.project_dir is not None
+            else image_root
+        )
+        staging_root.mkdir(parents=True, exist_ok=True)
+        staging_dir = staging_root / f".{self.architecture}.staging-{uuid.uuid4().hex}"
         staging_dir.mkdir()
         build_command = (
             f'mkqnximage --type=qemu --arch={self.architecture} '
@@ -301,6 +345,8 @@ class QemuManager:
 
         try:
             if platform.system() == "Windows":
+                if sdp_path is None:
+                    raise QemuError("QNX SDP is unavailable")
                 env_bat = sdp_path / "qnxsdp-env.bat"
                 if not env_bat.is_file():
                     raise QemuError(f"Missing QNX SDP environment script: {env_bat}")
@@ -326,7 +372,21 @@ class QemuManager:
                     )
                 finally:
                     batch_path.unlink(missing_ok=True)
+            elif platform.system() == "Darwin":
+                if self.project_dir is None:
+                    raise QemuError("Image generation requires a project")
+                compiler = getattr(self, "_mac_compiler", None)
+                if compiler is None:
+                    compiler = MacDockerCompiler(self.config)
+                relative = staging_dir.relative_to(self.project_dir)
+
+                process = compiler.run(
+                    self.project_dir,
+                    f"cd {shlex.quote(str(relative))} && {build_command}",
+                )
             else:
+                if sdp_path is None:
+                    raise QemuError("QNX SDP is unavailable")
                 env_script = sdp_path / "qnxsdp-env.sh"
                 if not env_script.is_file():
                     raise QemuError(f"Missing QNX SDP environment script: {env_script}")
@@ -347,17 +407,29 @@ class QemuManager:
                     f"mkqnximage failed with exit code {process.returncode}"
                 )
 
-            staged_disk = staging_dir / "output" / "disk-qemu.vmdk"
+            staged_disk = self._disk_path(staging_dir / "output")
             staged_kernel = staging_dir / "output" / "ifs.bin"
             if not staged_disk.is_file() or not staged_kernel.is_file():
                 raise QemuError(
                     "mkqnximage succeeded but did not create "
-                    "output/disk-qemu.vmdk and output/ifs.bin"
+                    "a QNX disk image and output/ifs.bin"
                 )
 
             if cache_dir.exists():
                 shutil.rmtree(cache_dir)
-            staging_dir.replace(cache_dir)
+            if platform.system() == "Darwin":
+                publish_dir = image_root / f".{self.architecture}.publish-{uuid.uuid4().hex}"
+                try:
+                    publish_output = publish_dir / "output"
+                    publish_output.mkdir(parents=True)
+                    shutil.copy2(staged_disk, publish_output / staged_disk.name)
+                    shutil.copy2(staged_kernel, publish_output / staged_kernel.name)
+                    publish_dir.replace(cache_dir)
+                finally:
+                    if publish_dir.exists():
+                        shutil.rmtree(publish_dir)
+            else:
+                staging_dir.replace(cache_dir)
         finally:
             if staging_dir.exists():
                 shutil.rmtree(staging_dir)
@@ -368,6 +440,46 @@ class QemuManager:
         poll_interval_sec: float = 0.5,
     ) -> dict[str, Any]:
         """Start or reuse a VM and return its PID and forwarded SSH port."""
+        docker = self.config.get("docker", {})
+        configured = (
+            isinstance(docker, dict) and docker.get("container")
+        ) or os.environ.get("QNX_BOX_DOCKER_CONTAINER")
+        if platform.system() == "Darwin" and configured:
+            try:
+                compiler = MacDockerCompiler(self.config)
+                with ContainerLease(compiler) as lease:
+                    self._mac_compiler = compiler
+                    prior = self._read_state()
+                    prior_container = prior.get("container")
+                    if (
+                        isinstance(prior_container, dict)
+                        and prior_container.get("id") != lease.container_id
+                        and isinstance(prior.get("pid"), int)
+                        and self.is_pid_alive(prior["pid"])
+                    ):
+                        raise QemuError("The running VM belongs to a different QNX container")
+                    state = self._start_vm(ssh_timeout_sec, poll_interval_sec)
+                    retained = None
+                    try:
+                        retained = lease.retain_for_vm(str(state["token"]))
+                        state["container"] = retained
+                        self._write_state(state)
+                    except (ConfigError, OSError):
+                        if retained:
+                            release_vm_container(retained, str(state["token"]))
+                        if prior.get("token") != state.get("token"):
+                            self.stop_vm()
+                        raise
+                    return state
+            except (ConfigError, OSError) as exc:
+                raise QemuError(str(exc)) from exc
+        return self._start_vm(ssh_timeout_sec, poll_interval_sec)
+
+    def _start_vm(
+        self,
+        ssh_timeout_sec: float,
+        poll_interval_sec: float,
+    ) -> dict[str, Any]:
         self._require_project()
         reused = self.reuse_or_clear_state()
         if reused is not None:
@@ -402,6 +514,15 @@ class QemuManager:
         log_path = log_dir / f"qemu-{self.architecture}.log"
         serial_log_path = log_dir / f"qemu_serial-{uuid.uuid4().hex}.log"
 
+        disk_format = ""
+        disk_path = str(disk)
+        if platform.system() == "Darwin":
+            disk_path = disk_path.replace(",", ",,")
+            if disk.name == "disk-qemu":
+                disk_format = ",format=raw"
+            elif disk.suffix.lower() == ".vmdk":
+                disk_format = ",format=vmdk"
+
         if self.architecture == "aarch64le":
             machine_args = [
                 "-machine",
@@ -413,7 +534,7 @@ class QemuManager:
             ]
             disk_args = [
                 "-drive",
-                f"file={disk},if=none,id=drv0",
+                f"file={disk_path}{disk_format},if=none,id=drv0",
                 "-device",
                 "virtio-blk-device,drive=drv0",
             ]
@@ -428,7 +549,7 @@ class QemuManager:
             machine_args = ["-smp", str(cpus), "-cpu", "max"]
             disk_args = [
                 "-drive",
-                f"file={disk},if=ide,id=drv0",
+                f"file={disk_path}{disk_format},if=ide,id=drv0",
             ]
             network_device = "virtio-net-pci"
             random_args = []
@@ -579,6 +700,12 @@ class QemuManager:
                 raise QemuError(f"QEMU process {pid} did not stop")
             stopped = True
 
+        container = state.get("container")
+        if isinstance(container, dict) and isinstance(state.get("token"), str):
+            try:
+                release_vm_container(container, state["token"])
+            except (ConfigError, OSError) as exc:
+                raise QemuError(f"Could not release QNX container: {exc}") from exc
         path.unlink(missing_ok=True)
         return stopped
 
@@ -599,6 +726,13 @@ class QemuManager:
             pid,
             state.get("qemu"),
         ):
+            container = state.get("container")
+            token = state.get("token")
+            if isinstance(container, dict) and isinstance(token, str):
+                try:
+                    release_vm_container(container, token)
+                except (ConfigError, OSError) as exc:
+                    raise QemuError(f"Could not release QNX container: {exc}") from exc
             self.state_path.unlink(missing_ok=True)
             return {"status": "stopped"}
 

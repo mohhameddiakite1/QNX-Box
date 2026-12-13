@@ -1,12 +1,17 @@
 import os
+import contextlib
+import io
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import yaml
+
 from qnx_box.core.config import (
     ConfigError,
+    configure_docker_container,
     discover_sdp,
     get_arch_tools,
     init_project,
@@ -845,6 +850,7 @@ run:
             fake_process.pid = 456
             fake_process.poll.return_value = None
             with (
+                patch("qnx_box.core.qemu_manager.platform.system", return_value="Linux"),
                 patch.object(manager, "reuse_or_clear_state", return_value=None),
                 patch.object(
                     manager,
@@ -955,7 +961,7 @@ run:
         project = load_project("examples/01-hello-qnx")
 
         self.assertEqual(project["project"]["name"], "01-hello-qnx")
-        self.assertEqual(project["target"]["arch"], "auto")
+        self.assertEqual(project["target"]["arch"], "aarch64le")
         self.assertEqual(project["build"]["system"], "cmake")
 
     def test_invalid_architecture_is_rejected(self):
@@ -1099,6 +1105,186 @@ run:
                 self.assertTrue((project / "qnx.yaml").is_file())
             finally:
                 os.chdir(previous)
+
+    def test_macos_init_prompts_and_saves_container(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project = Path(temp_dir)
+            (project / "main.c").write_text("int main(void) { return 0; }\n")
+            with (
+                contextlib.chdir(project),
+                patch("platform.system", return_value="Darwin"),
+                patch("sys.stdin.isatty", return_value=True),
+                patch("builtins.input", return_value=" my-container ") as prompt,
+                patch.dict(os.environ, {"QNX_BOX_DOCKER_CONTAINER": ""}),
+            ):
+                self.assertEqual(main(["init"]), 0)
+            prompt.assert_called_once()
+            self.assertEqual(load_project(project)["docker"]["container"], "my-container")
+
+    def test_macos_init_adds_container_without_losing_existing_settings(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project = Path(temp_dir)
+            (project / "main.c").write_text("int main(void) { return 0; }\n")
+            init_project(project)
+            config_path = project / "qnx.yaml"
+            original = config_path.read_text() + (
+                "\n# Keep this comment\ndocker:\n  sdp_env: /custom/qnxsdp-env.sh\n"
+            )
+            config_path.write_text(original)
+            with (
+                contextlib.chdir(project),
+                patch("platform.system", return_value="Darwin"),
+                patch("sys.stdin.isatty", return_value=True),
+                patch("builtins.input", return_value="my-container"),
+                patch.dict(os.environ, {"QNX_BOX_DOCKER_CONTAINER": ""}),
+            ):
+                self.assertEqual(main(["init"]), 0)
+            updated = config_path.read_text()
+            config = load_project(project)
+            self.assertIn("# Keep this comment", updated)
+            self.assertEqual(config["docker"]["sdp_env"], "/custom/qnxsdp-env.sh")
+            self.assertEqual(config["docker"]["container"], "my-container")
+
+    def test_macos_init_preserves_configured_container_without_prompt(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project = Path(temp_dir)
+            (project / "main.c").write_text("int main(void) { return 0; }\n")
+            init_project(project)
+            config_path = project / "qnx.yaml"
+            config_path.write_text(config_path.read_text() + "\ndocker: {container: existing}\n")
+            original = config_path.read_bytes()
+            with (
+                contextlib.chdir(project),
+                patch("platform.system", return_value="Darwin"),
+                patch("sys.stdin.isatty", return_value=True),
+                patch("builtins.input") as prompt,
+            ):
+                self.assertEqual(main(["init"]), 0)
+            prompt.assert_not_called()
+            self.assertEqual(config_path.read_bytes(), original)
+
+    def test_noninteractive_macos_init_does_not_prompt(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project = Path(temp_dir)
+            (project / "main.c").write_text("int main(void) { return 0; }\n")
+            output = io.StringIO()
+            with (
+                contextlib.chdir(project),
+                patch("platform.system", return_value="Darwin"),
+                patch("sys.stdin.isatty", return_value=False),
+                patch("builtins.input") as prompt,
+                patch.dict(os.environ, {"QNX_BOX_DOCKER_CONTAINER": ""}),
+                contextlib.redirect_stdout(output),
+            ):
+                self.assertEqual(main(["init"]), 0)
+            prompt.assert_not_called()
+            self.assertNotIn("docker", load_project(project))
+            self.assertIn("docker.container", output.getvalue())
+
+    def test_existing_macos_config_is_unchanged_when_prompt_skipped(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project = Path(temp_dir)
+            (project / "main.c").write_text("int main(void) { return 0; }\n")
+            init_project(project)
+            config_path = project / "qnx.yaml"
+            original = config_path.read_bytes()
+            with (
+                contextlib.chdir(project),
+                patch("platform.system", return_value="Darwin"),
+                patch("sys.stdin.isatty", return_value=True),
+                patch("builtins.input", return_value=""),
+            ):
+                self.assertEqual(main(["init"]), 0)
+            self.assertEqual(config_path.read_bytes(), original)
+
+    def test_container_update_preserves_yaml_forms_and_values(self):
+        examples = (
+            "\ndocker: {sdp_env: /custom/env.sh} # flow comment\n",
+            "\ndocker: # null comment\n",
+            "\ndocker:\n  container: # empty comment\n  sdp_env: /custom/env.sh\n",
+            "\ndocker:\n  container: '' # empty string\n  sdp_env: /custom/env.sh\n",
+            "\ndocker:\n  sdp_env: /custom/env.sh\nother: value\n...\n",
+        )
+        for extra in examples:
+            with self.subTest(extra=extra), tempfile.TemporaryDirectory() as temp_dir:
+                project = Path(temp_dir)
+                (project / "main.c").write_text("int main(void) { return 0; }\n")
+                init_project(project)
+                path = project / "qnx.yaml"
+                original = path.read_text() + extra
+                path.write_text(original)
+                before = yaml.safe_load(original)
+                configure_docker_container(project, 'my-"container')
+                updated = path.read_text()
+                before["docker"] = before.get("docker") or {}
+                before["docker"]["container"] = 'my-"container'
+                self.assertEqual(yaml.safe_load(updated), before)
+                for line in extra.splitlines():
+                    if "#" in line:
+                        self.assertIn(line[line.index("#"):], updated)
+
+    def test_container_update_accepts_flow_document_and_keeps_document_end(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project = Path(temp_dir)
+            (project / "main.c").write_text("int main(void) { return 0; }\n")
+            init_project(project)
+            path = project / "qnx.yaml"
+            original_config = yaml.safe_load(path.read_text())
+            path.write_text(yaml.safe_dump(original_config, default_flow_style=True) + "...\n")
+            configure_docker_container(project, "existing")
+            updated = path.read_text()
+            original_config["docker"] = {"container": "existing"}
+            self.assertEqual(yaml.safe_load(updated), original_config)
+            self.assertTrue(updated.endswith("...\n"))
+
+    def test_container_update_rejects_invalid_or_existing_docker_settings(self):
+        for extra in (
+            "\ndocker: invalid\n",
+            "\ndocker: {container: existing}\n",
+            "\nshared: &settings {sdp_env: /custom/env.sh}\ndocker: *settings\n",
+        ):
+            with self.subTest(extra=extra), tempfile.TemporaryDirectory() as temp_dir:
+                project = Path(temp_dir)
+                (project / "main.c").write_text("int main(void) { return 0; }\n")
+                init_project(project)
+                path = project / "qnx.yaml"
+                path.write_text(path.read_text() + extra)
+                original = path.read_bytes()
+                with self.assertRaises(ConfigError):
+                    configure_docker_container(project, "new")
+                self.assertEqual(path.read_bytes(), original)
+
+    def test_macos_init_reports_environment_override(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project = Path(temp_dir)
+            (project / "main.c").write_text("int main(void) { return 0; }\n")
+            output = io.StringIO()
+            with (
+                contextlib.chdir(project),
+                patch("platform.system", return_value="Darwin"),
+                patch("sys.stdin.isatty", return_value=True),
+                patch("builtins.input", return_value="saved"),
+                patch.dict(os.environ, {"QNX_BOX_DOCKER_CONTAINER": "override"}),
+                contextlib.redirect_stdout(output),
+            ):
+                self.assertEqual(main(["init"]), 0)
+            self.assertEqual(load_project(project)["docker"]["container"], "saved")
+            self.assertIn("QNX_BOX_DOCKER_CONTAINER overrides", output.getvalue())
+
+    def test_linux_and_windows_init_do_not_prompt(self):
+        for system in ("Linux", "Windows"):
+            with self.subTest(system=system), tempfile.TemporaryDirectory() as temp_dir:
+                project = Path(temp_dir)
+                (project / "main.c").write_text("int main(void) { return 0; }\n")
+                with (
+                    contextlib.chdir(project),
+                    patch("platform.system", return_value=system),
+                    patch("sys.stdin.isatty", return_value=True),
+                    patch("builtins.input") as prompt,
+                ):
+                    self.assertEqual(main(["init"]), 0)
+                prompt.assert_not_called()
+                self.assertNotIn("docker", load_project(project))
 
 
 if __name__ == "__main__":

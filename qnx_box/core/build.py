@@ -1,6 +1,7 @@
 """Core build orchestration for QNX-Box projects."""
 
 import platform
+import shlex
 import shutil
 from pathlib import Path
 from typing import Any
@@ -16,6 +17,7 @@ from qnx_box.core.config import (
     load_project,
     resolve_architecture,
 )
+from qnx_box.core.mac_container import ContainerLease
 
 
 class BuildError(RuntimeError):
@@ -63,7 +65,20 @@ def build_project(
     """Load a project, compile it, verify its ELF artifact, and bundle libraries."""
     project_path = Path(project_dir).resolve()
     config = load_project(project_path)
-    sdp_path = discover_sdp(project_path, config)
+    if platform.system() == "Darwin":
+        compiler = MacDockerCompiler(config)
+        with ContainerLease(compiler):
+            return _build_project(project_path, config, arch, compiler)
+    return _build_project(project_path, config, arch)
+
+
+def _build_project(
+    project_path: Path,
+    config: dict[str, Any],
+    arch: str | None,
+    mac_compiler: MacDockerCompiler | None = None,
+) -> dict[str, Any]:
+    sdp_path = None if mac_compiler else discover_sdp(project_path, config)
 
     if arch is not None:
         config["target"]["arch"] = arch
@@ -82,10 +97,9 @@ def build_project(
             shutil.rmtree(cmake_files)
 
     system = platform.system()
-    build_cmd = _prepare_build_command(
-        project_path,
-        config["build"]["cmd"],
-        architecture,
+    build_cmd = (
+        config["build"]["cmd"] if mac_compiler else
+        _prepare_build_command(project_path, config["build"]["cmd"], architecture)
     )
     if config["build"].get("system") == "cmake" and '-G "' not in build_cmd:
         build_cmd = build_cmd.replace(
@@ -93,12 +107,26 @@ def build_project(
             'cmake -G "Ninja" -S . -B ',
             1,
         )
+    if mac_compiler and config["build"].get("system") == "single-file":
+        source_files = sorted(
+            path.name for path in (*project_path.glob("*.c"), *project_path.glob("*.cpp"))
+        )
+        for flag in ("-Vgcc_ntox86_64", "-Vgcc_ntoaarch64le"):
+            generated = f"qcc {flag} {' '.join(source_files)} -o .qnx-box/build/app"
+            if config["build"]["cmd"] == generated:
+                sources = " ".join(shlex.quote(name) for name in source_files)
+                build_cmd = (
+                    f"qcc {get_arch_tools(architecture)['qcc_flag']} {sources} "
+                    "-o .qnx-box/build/app"
+                )
+                break
     if system == "Windows":
         compiler = WindowsCompiler()
         exit_code = compiler.build(project_path, build_cmd, sdp_path)
     elif system == "Darwin":
-        compiler = MacDockerCompiler()
-        exit_code = compiler.build(str(project_path), config["build"]["cmd"])
+        if mac_compiler is None:
+            raise BuildError("macOS Docker compiler is unavailable")
+        exit_code = mac_compiler.build(str(project_path), build_cmd)
     else:
         compiler = LinuxCompiler()
         exit_code = compiler.build(project_path, build_cmd, sdp_path)
@@ -113,18 +141,18 @@ def build_project(
         raise BuildError(f"Build artifact is not a QNX ELF binary: {artifact}")
 
     bundle_dir = project_path / ".qnx-box" / "bundle" / "lib"
-    bundle_result = bundle_dependencies(
-        artifact,
-        sdp_path,
-        architecture,
-        bundle_dir,
-    )
+    if mac_compiler:
+        bundle_result = mac_compiler.bundle(project_path, artifact, architecture, bundle_dir)
+    else:
+        if sdp_path is None:
+            raise BuildError("QNX SDP is unavailable")
+        bundle_result = bundle_dependencies(artifact, sdp_path, architecture, bundle_dir)
 
     return {
         "success": True,
         "architecture": architecture,
         "artifact": str(artifact),
-        "sdp": str(sdp_path),
+        "sdp": str(sdp_path) if sdp_path else None,
         "exit_code": exit_code,
         "bundled_libraries": bundle_result["bundled"],
         "unresolved_dependencies": bundle_result["unresolved"],

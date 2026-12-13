@@ -1,6 +1,7 @@
 """Flask Web Control Studio and REST/SSE API."""
 
 import json
+import os
 import platform
 import queue
 import secrets
@@ -14,6 +15,7 @@ from flask import Flask, Response, jsonify, request, send_from_directory
 import paramiko
 
 from qnx_box.core.build import BuildError, build_project
+from qnx_box.core.compilers.mac_docker import MacDockerCompiler
 from qnx_box.core.config import (
     ConfigError,
     discover_sdp,
@@ -136,10 +138,22 @@ def _real_status() -> dict[str, Any]:
     except Exception:
         config = None
     try:
-        discover_sdp(PROJECT_DIR, config)
-        payload["sdp_found"] = True
-    except Exception:
-        pass
+        docker = config.get("docker", {}) if config else {}
+        if platform.system() == "Darwin" and config and (
+            (isinstance(docker, dict) and docker.get("container"))
+            or os.environ.get("QNX_BOX_DOCKER_CONTAINER")
+        ):
+            compiler = MacDockerCompiler(config)
+            info = compiler.inspect()
+            payload["container_status"] = "running" if info["running"] else "stopped"
+            if info["running"]:
+                compiler.environment_script(compiler.workdir(PROJECT_DIR))
+                payload["sdp_found"] = True
+        else:
+            discover_sdp(PROJECT_DIR, config)
+            payload["sdp_found"] = True
+    except (ConfigError, OSError) as exc:
+        payload["sdp_error"] = str(exc)
     try:
         # Read-only: _read_state/is_pid_alive never mutate the state file,
         # unlike reuse_or_clear_state() which would clear it.
@@ -396,7 +410,10 @@ def create_app() -> Flask:
         def _read_stats() -> dict[str, Any]:
             config = load_project(PROJECT_DIR)
             architecture = resolve_architecture(config)
-            sdp_path = discover_sdp(PROJECT_DIR, config)
+            sdp_path = (
+                None if platform.system() == "Darwin"
+                else discover_sdp(PROJECT_DIR, config)
+            )
             agent_path = ensure_target_agent(
                 PROJECT_DIR,
                 architecture,
