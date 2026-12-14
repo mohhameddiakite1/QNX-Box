@@ -32,6 +32,8 @@ on your Mac.
 
 - **QNX SDP 8.0** installed and licensed. This provides the QNX compiler and
   target files; QNX-Box does not include the SDP.
+- **QNX SDP 8.0 QEMU Virtualization Drivers (Startup)**, which provides **startup-qemu-virt**, required to build the QEMU image.
+- **QNX SDP 8.0 Virtualization Drivers, Block**, which provides **devb-virtio**, required for the guest to access its disk;
 - **QEMU**, used to run the QNX virtual machine.
 - **Python 3.11 or newer**.
 
