@@ -106,6 +106,7 @@ class StudioApiTests(unittest.TestCase):
             patch("qnx_box.server.load_project", return_value={"target": {}}),
             patch("qnx_box.server.resolve_architecture", return_value="x86_64"),
             patch("qnx_box.server.discover_sdp", return_value="sdp"),
+            patch("qnx_box.server.QemuManager"),
             patch(
                 "qnx_box.server.ensure_target_agent",
                 side_effect=RuntimeError("QNX compiler variant unavailable"),
@@ -118,6 +119,28 @@ class StudioApiTests(unittest.TestCase):
             "QNX compiler variant unavailable",
             response.get_json()["error"],
         )
+
+    def test_project_reports_invalid_configuration(self):
+        with patch("qnx_box.server.load_project", side_effect=server.ConfigError("invalid target.cpus")):
+            response = self.client.get("/api/project")
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("target.cpus", response.get_json()["error"])
+
+    def test_stats_reports_changed_vm_configuration_without_stopping(self):
+        manager = MagicMock()
+        manager.check_running_configuration.side_effect = server.QemuError(
+            "Stop it with `qnx-box stop` before building"
+        )
+        with (
+            patch("qnx_box.server.load_project", return_value={"target": {}}),
+            patch("qnx_box.server.QemuManager", return_value=manager),
+            patch("qnx_box.server.ensure_target_agent") as ensure_agent,
+        ):
+            response = self.client.get("/api/stats")
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("qnx-box stop", response.get_json()["error"])
+        manager.stop_vm.assert_not_called()
+        ensure_agent.assert_not_called()
 
     def test_status_returns_live_vm_fields(self):
         manager = MagicMock()

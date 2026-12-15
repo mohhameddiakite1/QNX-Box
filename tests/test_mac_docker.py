@@ -197,7 +197,10 @@ class MacDockerTests(unittest.TestCase):
 
             def build(_project, command):
                 self.assertIn("-Vgcc_ntoaarch64le", command)
-                (project / ".qnx-box/build/app").write_bytes(b"\x7fELF")
+                header = bytearray(20)
+                header[:6] = b"\x7fELF\x02\x01"
+                header[18:20] = (183).to_bytes(2, "little")
+                (project / ".qnx-box/build/app").write_bytes(header)
                 return 0
 
             compiler.build.side_effect = build
@@ -248,6 +251,7 @@ class MacDockerTests(unittest.TestCase):
                 patch("qnx_box.core.qemu_manager.shutil.which", return_value="/usr/local/bin/qemu-system-aarch64") as which,
                 patch("qnx_box.core.qemu_manager.subprocess.Popen", return_value=process) as popen,
                 patch.object(manager, "reuse_or_clear_state", return_value=None),
+                patch.object(manager, "require_built_configuration"),
                 patch.object(manager, "resolve_image", return_value=(disk, project / "ifs.bin")),
                 patch.object(manager, "allocate_port", side_effect=[23456, 23457]),
                 patch.object(manager, "is_ssh_ready", return_value=True),
@@ -278,8 +282,13 @@ class MacDockerTests(unittest.TestCase):
                 self.assertEqual(list(staging.iterdir()), [])
                 output = staging / "output"
                 output.mkdir()
-                (output / "disk-qemu").write_bytes(b"raw")
-                (output / "disk-qemu.vmdk").write_bytes(b"vmdk")
+                (output / "disk-qemu").write_bytes(b"\0" * 512)
+                (output / "disk-qemu.vmdk").write_text(
+                    '# Disk DescriptorFile\nparentCID=ffffffff\n'
+                    'isNativeSnapshot="no"\ncreateType="monolithicFlat"\n'
+                    'RW 1 FLAT "disk-qemu" 0\n',
+                    encoding="ascii",
+                )
                 (output / "ifs.bin").write_bytes(b"kernel")
                 (output / "unneeded-build-file").write_bytes(b"temporary")
                 return subprocess.CompletedProcess([], 0, "", "")
@@ -291,7 +300,7 @@ class MacDockerTests(unittest.TestCase):
                 patch("qnx_box.core.qemu_manager.MacDockerCompiler", return_value=compiler),
             ):
                 manager._build_image(cache, None)
-            self.assertEqual((cache / "output/disk-qemu").read_bytes(), b"raw")
+            self.assertEqual((cache / "output/disk-qemu").read_bytes(), b"\0" * 512)
             self.assertFalse((cache / "output/unneeded-build-file").exists())
             self.assertFalse(list((project / ".qnx-box").iterdir()))
 
