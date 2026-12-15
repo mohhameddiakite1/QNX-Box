@@ -11,7 +11,7 @@ workflow support.
 | Platform | Status |
 |---|---|
 | Windows | Working and verified for x86_64 (Intel/AMD) and aarch64le (Arm) targets |
-| Linux | Implemented; awaiting confirmation |
+| Linux | Working and verified end to end (build, run, test) on Ubuntu 24.04; timing telemetry needs a prebuilt `qnx-agent` |
 | macOS | x86_64 and aarch64le build, run, and test verified on an Intel Mac; Apple Silicon not yet verified |
 
 See the [roadmap](doc/QNX-Box_Roadmap-v2.md#current-task-status) for the status
@@ -319,6 +319,7 @@ permissions:
 
 jobs:
   qnx-test:
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     runs-on: [self-hosted, "${{ github.actor }}"]  # Your runner's labels
     timeout-minutes: 5                             # Stop a stuck job
     defaults:
@@ -332,6 +333,9 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+
+      - name: Show working directory
+        run: pwd
 
       - name: Install QNX-Box
         working-directory: ${{ github.workspace }} # Install from repository root
@@ -380,7 +384,8 @@ credentials off it. QNX jobs do not run on pull requests.
 QNX-Box uses the QNX SDP compiler and tools to build QNX binaries. Its
 [`qnx-agent`](target-agent/) companion measures application execution time on
 the QNX target. The [`examples/`](examples/) directory includes a hello-world
-program, an IPC demonstration, and a real-time timer sample.
+program, a single-file interactive calculator, an IPC demonstration, and a
+real-time timer sample.
 
 ---
 

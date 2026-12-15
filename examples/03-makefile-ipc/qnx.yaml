@@ -1,0 +1,20 @@
+project:
+  name: 03-makefile-ipc
+target:
+  arch: auto
+  cpus: 2
+  memory: 1G
+  idle_timeout_min: 20
+  extra_qemu_args: []
+  image_path: ''
+sdp:
+  path: ''
+build:
+  system: makefile
+  cmd: make
+  artifact: .qnx-box/build/03-makefile-ipc
+run:
+  cmd: ./03-makefile-ipc
+  test_cmd: ./03-makefile-ipc --test
+  timeout_sec: 30
+  test_timeout_sec: null
