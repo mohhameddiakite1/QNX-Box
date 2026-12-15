@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="-28 -28 256 256" role="img" aria-label="QNX-Box logo">
+  <rect x="-28" y="-28" width="256" height="256" rx="56" fill="#efede7"/>
+  <polygon points="100,16 172,58 100,100 28,58" fill="#4a6dff"/>
+  <polygon points="28,58 100,100 100,184 28,142" fill="#1a1a1a"/>
+  <polygon points="172,58 100,100 100,184 172,142" fill="#000000"/>
+  <path d="M118 118 L148 136 L118 154" fill="none" stroke="#ffffff" stroke-width="9" stroke-linecap="round" stroke-linejoin="round" transform="translate(0,-4)"/>
+</svg>

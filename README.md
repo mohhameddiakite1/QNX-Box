@@ -1,4 +1,20 @@
-# QNX-Box
+<p align="center">
+  <img src="doc/assets/qnx-box-logo.svg" alt="QNX-Box logo" width="128" height="128">
+</p>
+
+<h1 align="center">QNX-Box</h1>
+
+<p align="center"><strong>QNX 8.0 development, from any laptop.</strong><br>
+One command-line tool to build, run, test and ship QNX programs on Windows, Linux and macOS.</p>
+
+<p align="center">
+  <img alt="QNX SDP 8.0" src="https://img.shields.io/badge/QNX%20SDP-8.0-0d0d0d?style=flat-square">
+  <img alt="Python 3.11+" src="https://img.shields.io/badge/python-3.11%2B-2b59ff?style=flat-square&logo=python&logoColor=white">
+  <img alt="Platforms" src="https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20%7C%20macOS-16a34a?style=flat-square">
+  <img alt="Runs in QEMU" src="https://img.shields.io/badge/runs%20in-QEMU-ff6600?style=flat-square&logo=qemu&logoColor=white">
+  <img alt="GitHub Actions" src="https://img.shields.io/badge/CI-GitHub%20Actions-2088ff?style=flat-square&logo=githubactions&logoColor=white">
+  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-0d0d0d?style=flat-square"></a>
+</p>
 
 Building for QNX usually means juggling the QNX toolchain, target libraries,
 virtual-machine setup, and the steps to copy and run a program on the target.
