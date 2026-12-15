@@ -239,18 +239,53 @@ qnx-box stop        # Stop the tracked VM and clear its state
 qnx-box export-ci   # Export CI workflow into qnx-ci.yml
 ```
 
-`qnx-box run` keeps QEMU running after the target program exits and prints its
-PID and forwarded SSH port. A run started in an interactive terminal forwards
-stdin and has no wall-clock timeout; non-interactive runs use `timeout_sec`
-(30 seconds by default). `qnx-box test` has no timeout by default; set
-`test_timeout_sec` to a positive number for an optional hard limit. The VM is
-stopped after the test finishes or reaches that configured limit. If a test
-hangs with no limit configured, stop the VM manually with `qnx-box stop`.
+### Changing project settings
 
-The VM idle watchdog defaults to 20 minutes (`target.idle_timeout_min`); it
-warns before stopping an idle background VM. Set it to `0` to disable the
-watchdog. `qnx-box status` and `qnx-box stop` can be run outside the project
-directory; `run`, `test`, and `shell` use the current project's `qnx.yaml`.
+Edit `qnx.yaml` to change how your project is built and run:
+
+- `build.cmd` is the build command. Changing `build.system` alone does not
+  change that command. You can use your own command, such as a Ninja command.
+- `run.cmd` must name the built program. You can also add arguments, such as
+  `./my-qnx-app --verbose`.
+- For a generated single-file project, QNX-Box updates the compiler command
+  when the target architecture changes and tells you what it changed.
+
+If you change a setting while the VM is running, stop it and build again:
+
+```bash
+qnx-box stop
+qnx-box build
+```
+
+Changing only comments or formatting does not require a restart. `run` and
+`test` also build automatically, but they will not stop a running VM to apply
+new settings. Stopping the VM interrupts its programs and may lose files that
+have not yet been saved to its disk.
+
+### Running and stopping the VM
+
+- `qnx-box run` leaves the VM running after your program exits. In a terminal,
+  you can interact with the program and there is no time limit. Without an
+  interactive terminal, `timeout_sec` applies (30 seconds by default).
+- `qnx-box test` stops the VM when the test finishes. Tests have no time limit
+  by default; set `test_timeout_sec` to a positive number to add one. If a
+  test hangs, use `qnx-box stop`.
+- An idle VM stops after 20 minutes by default, with a warning first. Change
+  `target.idle_timeout_min` to adjust this, or set it to `0` to disable it.
+
+You can run `qnx-box status` and `qnx-box stop` from any directory. Run
+`qnx-box run`, `qnx-box test`, and `qnx-box shell` from your project directory.
+
+### If a cached image cannot be used
+
+QNX-Box uses the raw disk for its generated images and checks existing images
+before using them. Custom images configured with `target.image_path` keep
+their existing behavior.
+
+If QNX-Box reports an incomplete or unverifiable cached image, stop the VM
+and move `~/.qnx-box/images/<arch>` to a backup location. The next run creates
+a fresh image. Files saved inside the old VM remain in the backup; they are
+not copied to the new image automatically.
 
 ---
 

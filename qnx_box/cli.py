@@ -197,6 +197,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "shell":
         from qnx_box.core.deployer import Deployer, DeployError
+        from qnx_box.core.config import ConfigError
         from qnx_box.core.qemu_manager import QemuError, QemuManager
 
         if not sys.stdin.isatty():
@@ -214,7 +215,7 @@ def main(argv: list[str] | None = None) -> int:
             return deployer.shell(
                 on_activity=lambda: manager.touch_activity(token)
             )
-        except (DeployError, QemuError) as exc:
+        except (ConfigError, DeployError, QemuError) as exc:
             print(f"shell: {exc}")
             return 1
         finally:

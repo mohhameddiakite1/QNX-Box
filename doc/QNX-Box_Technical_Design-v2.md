@@ -103,13 +103,18 @@ run:
   test_cmd: ./my-qnx-app --test
   timeout_sec: 30
   test_timeout_sec: null  # Optional hard test limit; null means no limit
-  max_latency_us: 0       # Optional real-time threshold in microseconds (0 = disabled)
 ```
 
 ### Auto-Detection Rules (`qnx-box init`)
 1. **`CMakeLists.txt` present:** Generates `.qnx-box/qnx800.toolchain.cmake` with the QNX system name, compilers, and architecture-specific compiler targets, and populates CMake build commands.
 2. **`Makefile` present:** Sets `build.cmd: make`.
-3. **Raw `.c`/`.cpp` files only:** Generates a `qcc` command listing the source files in the project root and an artifact at `.qnx-box/build/app`. The generated command uses the x86_64 target flag; on macOS, QNX-Box adjusts the generated command for the selected architecture at build time.
+3. **Raw `.c`/`.cpp` files only:** Generates a `qcc` command listing the source files in the project root and an artifact at `.qnx-box/build/app`. QNX-Box updates the recognized generated command in `qnx.yaml` for the selected architecture before building and reports the change. Custom commands are left unchanged.
+
+The configured run and test commands must name the built artifact; their
+arguments are passed to it. While a VM is running, a change to any parsed
+configuration value requires explicitly stopping the VM and building again.
+Comment and formatting changes are ignored. `run` and `test` build
+automatically; neither restarts a VM to apply configuration changes.
 
 ---
 
