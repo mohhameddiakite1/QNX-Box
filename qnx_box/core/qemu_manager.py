@@ -4,6 +4,7 @@ import ctypes
 import json
 import os
 import platform
+import re
 import shlex
 import shutil
 import signal
@@ -18,6 +19,7 @@ from typing import Any
 
 from qnx_box.core.config import (
     ConfigError,
+    configuration_fingerprint,
     discover_sdp,
     get_arch_tools,
     load_project,
@@ -38,11 +40,12 @@ class QemuManager:
         self,
         project_dir: str | Path | None = ".",
         state_path: str | Path | None = None,
+        config: dict[str, Any] | None = None,
     ) -> None:
         self.project_dir = Path(project_dir).resolve() if project_dir else None
         self._mac_compiler: MacDockerCompiler | None = None
         self.config = (
-            load_project(self.project_dir)
+            (config if config is not None else load_project(self.project_dir))
             if self.project_dir is not None
             else {}
         )
@@ -65,6 +68,23 @@ class QemuManager:
             return state if isinstance(state, dict) else {}
         except (OSError, json.JSONDecodeError):
             return {}
+
+    def _read_state_for_operation(self) -> dict[str, Any]:
+        try:
+            data = json.loads(self.state_path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return {}
+        except (OSError, json.JSONDecodeError) as exc:
+            raise QemuError(f"Cannot safely read VM state {self.state_path}: {exc}") from exc
+        if not isinstance(data, dict):
+            raise QemuError(f"Invalid VM state in {self.state_path}; it was preserved.")
+        if data and (
+            isinstance(data.get("pid"), bool)
+            or not isinstance(data.get("pid"), int)
+            or data["pid"] <= 0
+        ):
+            raise QemuError(f"Invalid VM PID in {self.state_path}; state was preserved.")
+        return data
 
     def _write_state(self, state: dict[str, Any]) -> None:
         temporary = self.state_path.with_suffix(".json.tmp")
@@ -226,9 +246,29 @@ class QemuManager:
     def reuse_or_clear_state(self) -> dict[str, Any] | None:
         """Reuse a live VM for this architecture, otherwise clear stale state."""
         self._require_project()
-        state = self._read_state()
+        state = self._read_state_for_operation()
         pid = state.get("pid")
         port = state.get("ssh_port")
+        if isinstance(pid, int) and not isinstance(pid, bool) and self.is_pid_alive(pid):
+            expected = configuration_fingerprint(self.project_dir, self.config)
+            if (
+                state.get("config_fingerprint") != expected
+                or state.get("project_dir") != str(self.project_dir)
+            ):
+                raise QemuError(
+                    "The running VM belongs to a different or changed configuration, "
+                    "or predates configuration tracking. Stop it with `qnx-box stop` "
+                    "and build again; it was not stopped automatically."
+                )
+            if not self.is_qemu_process(pid, state.get("qemu")):
+                raise QemuError(
+                    f"Cannot verify tracked VM process {pid}; its state was preserved."
+                )
+            if not isinstance(port, int) or not self.is_ssh_ready(port):
+                raise QemuError(
+                    "The tracked QEMU VM is running but SSH is not ready; "
+                    "stop it explicitly before starting another VM."
+                )
         if (
             isinstance(pid, int)
             and isinstance(port, int)
@@ -267,6 +307,34 @@ class QemuManager:
             self.state_path.unlink(missing_ok=True)
         return None
 
+    def check_running_configuration(self) -> None:
+        """Reject a build that would change the configuration of a live VM."""
+        self._require_project()
+        state = self._read_state_for_operation()
+        pid = state.get("pid")
+        if isinstance(pid, int) and not isinstance(pid, bool) and self.is_pid_alive(pid):
+            if (
+                not self.is_qemu_process(pid, state.get("qemu"))
+                or state.get("project_dir") != str(self.project_dir)
+                or state.get("config_fingerprint") != configuration_fingerprint(self.project_dir, self.config)
+            ):
+                raise QemuError(
+                    "The running VM has a different or unverified configuration. "
+                    "Stop it with `qnx-box stop` before building; it was not stopped automatically."
+                )
+
+    def require_built_configuration(self) -> None:
+        self._require_project()
+        if load_project(self.project_dir) != self.config:
+            raise QemuError("qnx.yaml changed during the operation; build again.")
+        record = self.project_dir / ".qnx-box" / "built-config.json"
+        try:
+            data = json.loads(record.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise QemuError("Build this project with `qnx-box build` before starting a VM.") from exc
+        if not isinstance(data, dict) or data.get("fingerprint") != configuration_fingerprint(self.project_dir, self.config):
+            raise QemuError("Configuration changed since the last successful build; run `qnx-box build` first.")
+
     def resolve_image(self) -> tuple[Path, Path]:
         """Resolve a configured image or create/cache the standard QEMU image."""
         self._require_project()
@@ -278,7 +346,6 @@ class QemuManager:
             return self._resolve_image_files(image_path)
 
         cache_dir = Path.home() / ".qnx-box" / "images" / self.architecture
-        cache_dir.mkdir(parents=True, exist_ok=True)
         return self._resolve_cached_image(cache_dir)
 
     def _resolve_image_files(self, image_path: Path) -> tuple[Path, Path]:
@@ -305,21 +372,73 @@ class QemuManager:
         raw = directory / "disk-qemu"
         return raw if raw.is_file() else vmdk
 
-    def _resolve_cached_image(self, cache_dir: Path) -> tuple[Path, Path]:
-        disk = self._disk_path(cache_dir / "output")
-        kernel = cache_dir / "output" / "ifs.bin"
-        if disk.is_file() and kernel.is_file():
-            return disk.resolve(), kernel.resolve()
+    def _managed_disk_path(self, directory: Path) -> Path:
+        raw = directory / "disk-qemu"
+        descriptor = directory / "disk-qemu.vmdk"
+        if platform.system() == "Darwin" and raw.is_file() and not descriptor.exists():
+            return raw
 
-        if cache_dir.exists():
-            shutil.rmtree(cache_dir)
+        message = (
+            f"Cannot safely use the cached QNX image in {directory}: "
+            "expected a QNX-generated flat VMDK descriptor and its matching "
+            "disk-qemu file. Preserve the image and inspect or back it up "
+            "before rebuilding it."
+        )
+        if not raw.is_file() or not descriptor.is_file():
+            raise QemuError(message)
+        try:
+            with descriptor.open("rb") as stream:
+                data = stream.read(65537)
+            if len(data) > 65536:
+                raise QemuError(message)
+            text = data.split(b"\0", 1)[0].decode("ascii")
+            lines = [line.strip() for line in text.splitlines()]
+            extents = [
+                line for line in lines
+                if re.match(r"^(?:RW|RDONLY|NOACCESS)\s", line)
+            ]
+            extent = (
+                re.fullmatch(r'RW\s+(\d{1,19})\s+FLAT\s+"disk-qemu"\s+0', extents[0])
+                if len(extents) == 1 else None
+            )
+            parent_ids = [line for line in lines if line.startswith("parentCID=")]
+            valid = (
+                lines
+                and lines[0] == "# Disk DescriptorFile"
+                and [line for line in lines if line.startswith("createType=")]
+                == ['createType="monolithicFlat"']
+                and [line for line in lines if line.startswith("isNativeSnapshot=")]
+                == ['isNativeSnapshot="no"']
+                and parent_ids
+                and parent_ids[-1] == "parentCID=ffffffff"
+                and not any(line.startswith("parentFileNameHint=") for line in lines)
+                and extent is not None
+                and int(extent.group(1)) > 0
+                and raw.stat().st_size == int(extent.group(1)) * 512
+            )
+        except (OSError, UnicodeDecodeError) as exc:
+            raise QemuError(f"{message} ({exc})") from exc
+        if not valid:
+            raise QemuError(message)
+        return raw
+
+    def _resolve_cached_image(self, cache_dir: Path) -> tuple[Path, Path]:
+        kernel = cache_dir / "output" / "ifs.bin"
+        if cache_dir.exists() and any(cache_dir.iterdir()):
+            if not kernel.is_file():
+                raise QemuError(
+                    f"Incomplete cached QNX image in {cache_dir}; preserve and "
+                    "inspect or back it up before rebuilding it."
+                )
+            disk = self._managed_disk_path(cache_dir / "output")
+            return disk.resolve(), kernel.resolve()
 
         sdp_path = (
             None if platform.system() == "Darwin"
             else discover_sdp(self.project_dir, self.config)
         )
         self._build_image(cache_dir, sdp_path)
-        disk = self._disk_path(cache_dir / "output")
+        disk = self._managed_disk_path(cache_dir / "output")
         if not disk.is_file() or not kernel.is_file():
             raise QemuError(
                 f"mkqnximage did not create the cached image in {cache_dir}"
@@ -407,7 +526,7 @@ class QemuManager:
                     f"mkqnximage failed with exit code {process.returncode}"
                 )
 
-            staged_disk = self._disk_path(staging_dir / "output")
+            staged_disk = self._managed_disk_path(staging_dir / "output")
             staged_kernel = staging_dir / "output" / "ifs.bin"
             if not staged_disk.is_file() or not staged_kernel.is_file():
                 raise QemuError(
@@ -416,7 +535,13 @@ class QemuManager:
                 )
 
             if cache_dir.exists():
-                shutil.rmtree(cache_dir)
+                try:
+                    cache_dir.rmdir()
+                except OSError as exc:
+                    raise QemuError(
+                        f"Cannot publish QNX image: {cache_dir} is not empty "
+                        "or cannot be removed; existing data was preserved."
+                    ) from exc
             if platform.system() == "Darwin":
                 publish_dir = image_root / f".{self.architecture}.publish-{uuid.uuid4().hex}"
                 try:
@@ -440,6 +565,8 @@ class QemuManager:
         poll_interval_sec: float = 0.5,
     ) -> dict[str, Any]:
         """Start or reuse a VM and return its PID and forwarded SSH port."""
+        self.check_running_configuration()
+        self.require_built_configuration()
         docker = self.config.get("docker", {})
         configured = (
             isinstance(docker, dict) and docker.get("container")
@@ -516,9 +643,14 @@ class QemuManager:
 
         disk_format = ""
         disk_path = str(disk)
-        if platform.system() == "Darwin":
+        configured_image = str(target_config.get("image_path", "")).strip()
+        if disk.name == "disk-qemu" and not configured_image:
+            disk_format = ",format=raw"
             disk_path = disk_path.replace(",", ",,")
-            if disk.name == "disk-qemu":
+        if platform.system() == "Darwin":
+            if not disk_format:
+                disk_path = disk_path.replace(",", ",,")
+            if disk.name == "disk-qemu" and not disk_format:
                 disk_format = ",format=raw"
             elif disk.suffix.lower() == ".vmdk":
                 disk_format = ",format=vmdk"
@@ -554,7 +686,7 @@ class QemuManager:
             network_device = "virtio-net-pci"
             random_args = []
 
-        # QNX boots from ifs.bin while disk-qemu.vmdk holds the writable image.
+        # QNX boots from ifs.bin while the disk holds the writable image.
         command = [
             qemu,
             *machine_args,
@@ -593,8 +725,11 @@ class QemuManager:
             "ssh_port": port,
             "monitor_port": monitor_port,
             "arch": self.architecture,
+            "project_dir": str(self.project_dir),
+            "config_fingerprint": configuration_fingerprint(self.project_dir, self.config),
             "image": str(disk),
             "log": str(log_path),
+            "serial_log": str(serial_log_path),
             "started_at": now,
             "last_activity": now,
             "idle_timeout_min": idle_timeout,
@@ -609,7 +744,8 @@ class QemuManager:
                 self.state_path.unlink(missing_ok=True)
                 raise QemuError(
                     "QEMU exited with code "
-                    f"{return_code} before SSH became ready; see {log_path}"
+                    f"{return_code} before SSH became ready; "
+                    f"see {log_path} and {serial_log_path}"
                 )
             if self.is_ssh_ready(port, process=process):
                 try:
@@ -622,7 +758,8 @@ class QemuManager:
 
         self.stop_vm()
         raise QemuError(
-            f"Timed out waiting for QEMU SSH on port {port}; see {log_path}"
+            f"Timed out waiting for QEMU SSH on port {port}; "
+            f"see {log_path} and {serial_log_path}"
         )
 
     @staticmethod
