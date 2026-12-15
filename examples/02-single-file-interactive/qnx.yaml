@@ -1,0 +1,20 @@
+project:
+  name: 02-single-file-interactive
+target:
+  arch: auto
+  cpus: 3
+  memory: 1G
+  idle_timeout_min: 20
+  extra_qemu_args: []
+  image_path: ''
+sdp:
+  path: ''
+build:
+  system: single-file
+  cmd: qcc -Vgcc_ntox86_64 main.c -o .qnx-box/build/app
+  artifact: .qnx-box/build/app
+run:
+  cmd: ./app
+  test_cmd: ./app --test
+  timeout_sec: 30
+  test_timeout_sec: null
