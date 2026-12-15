@@ -32,6 +32,20 @@ def _parse_command(command: str) -> tuple[str, list[str]]:
     return parts[0], parts[1:]
 
 
+def _validate_run_command(config: dict[str, Any], command_key: str) -> list[str]:
+    command = config["run"].get(command_key)
+    if not isinstance(command, str) or not command.strip():
+        raise RunError(f"qnx.yaml run.{command_key} is missing")
+    executable, arguments = _parse_command(command)
+    artifact = Path(config["build"]["artifact"]).name
+    if executable not in (artifact, f"./{artifact}"):
+        raise RunError(
+            f"run.{command_key} must name the deployed artifact './{artifact}', "
+            f"not '{executable}'. Update qnx.yaml."
+        )
+    return arguments
+
+
 def _read_telemetry(path: Path) -> dict[str, Any] | None:
     if not path.is_file():
         return None
@@ -54,9 +68,14 @@ def _execute_project(
         config = load_project(project_path)
     except ConfigError as exc:
         raise RunError(str(exc)) from exc
+    _validate_run_command(config, command_key)
 
-    build_result = build_project(project_path)
-    manager = QemuManager(project_path)
+    try:
+        build_result = build_project(project_path)
+    except (BuildError, ConfigError, OSError, RuntimeError) as exc:
+        raise RunError(str(exc)) from exc
+    config = build_result.get("config", config)
+    manager = QemuManager(project_path, config=config)
     vm_state: dict[str, Any] | None = None
     deployer: Deployer | None = None
 
@@ -86,11 +105,7 @@ def _execute_project(
             agent_path=agent_path,
         )
 
-        configured_command = str(config["run"].get(command_key, "")).strip()
-        if not configured_command:
-            raise RunError(f"qnx.yaml run.{command_key} is missing")
-
-        _, arguments = _parse_command(configured_command)
+        arguments = _validate_run_command(config, command_key)
         if command_key == "test_cmd":
             configured_timeout = config["run"].get("test_timeout_sec")
         elif interactive:

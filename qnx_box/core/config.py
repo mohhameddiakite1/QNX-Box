@@ -1,8 +1,13 @@
 """qnx.yaml loading, SDP discovery, and project initialization."""
 
+import copy
+import hashlib
+import json
 import math
 import os
 import platform
+import stat
+import tempfile
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -63,8 +68,24 @@ def validate_project(config: dict[str, Any]) -> dict[str, Any]:
         raise ConfigError(
             f"Unsupported target arch '{arch}'; expected auto, x86_64, or aarch64le"
         )
+    cpus = target.get("cpus", 2)
+    if isinstance(cpus, bool) or not isinstance(cpus, int) or cpus < 1:
+        raise ConfigError("target.cpus must be a positive integer")
+    memory = target.get("memory", "1G")
+    import re
+    if not isinstance(memory, (str, int)) or isinstance(memory, bool) or not re.fullmatch(
+        r"[1-9][0-9]*[kKmMgGtT]?", str(memory)
+    ):
+        raise ConfigError("target.memory must be a positive QEMU memory size, e.g. 1G")
+    extra_args = target.get("extra_qemu_args", [])
+    if not isinstance(extra_args, list) or not all(isinstance(arg, str) for arg in extra_args):
+        raise ConfigError("target.extra_qemu_args must be a list of strings")
+    if not isinstance(target.get("image_path", ""), str):
+        raise ConfigError("target.image_path must be a string")
 
     build = config["build"]
+    if build.get("system") not in (None, "cmake", "makefile", "ninja", "single-file"):
+        raise ConfigError("build.system must be cmake, makefile, ninja, or single-file")
     if not isinstance(build.get("cmd"), str) or not build["cmd"].strip():
         raise ConfigError("build.cmd must be a non-empty string")
     if not isinstance(build.get("artifact"), str) or not build["artifact"].strip():
@@ -73,10 +94,19 @@ def validate_project(config: dict[str, Any]) -> dict[str, Any]:
     run = config["run"]
     if not isinstance(run.get("cmd"), str) or not run["cmd"].strip():
         raise ConfigError("run.cmd must be a non-empty string")
+    if "test_cmd" in run and (
+        not isinstance(run["test_cmd"], str) or not run["test_cmd"].strip()
+    ):
+        raise ConfigError("run.test_cmd must be a non-empty string")
 
     timeout = run.get("timeout_sec", 30)
-    if not isinstance(timeout, (int, float)) or timeout <= 0:
+    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not math.isfinite(timeout) or timeout <= 0:
         raise ConfigError("run.timeout_sec must be a positive number")
+    latency = run.get("max_latency_us", 0)
+    if isinstance(latency, bool) or not isinstance(latency, (int, float)) or not math.isfinite(latency) or latency != 0:
+        raise ConfigError(
+            "run.max_latency_us is unsupported; remove it or set it to 0"
+        )
 
     test_timeout = run.get("test_timeout_sec")
     if test_timeout is not None and (
@@ -98,7 +128,34 @@ def validate_project(config: dict[str, Any]) -> dict[str, Any]:
     ):
         raise ConfigError("target.idle_timeout_min must be a non-negative number")
 
+    for section in ("sdp", "docker"):
+        value = config.get(section, {})
+        if value is None:
+            continue
+        if not isinstance(value, dict):
+            raise ConfigError(f"{section} must be a mapping")
+        for key in (("path",) if section == "sdp" else ("container", "sdp_env")):
+            if value.get(key) is not None and not isinstance(value[key], str):
+                raise ConfigError(f"{section}.{key} must be a string")
     return config
+
+
+def configuration_fingerprint(project_dir: str | Path, config: dict[str, Any]) -> str:
+    """Fingerprint configuration and effective host overrides without storing secrets."""
+    data = {
+        "project_dir": os.path.normcase(str(Path(project_dir).resolve())),
+        "config": config,
+        "architecture": resolve_architecture(config),
+        "environment": {
+            key: os.environ.get(key, "")
+            for key in ("QNX_BOX_DOCKER_CONTAINER", "QNX_SDP_PATH", "QNX_BASE", "QNX_TARGET")
+        },
+    }
+    try:
+        encoded = json.dumps(data, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
+    except (TypeError, ValueError) as exc:
+        raise ConfigError(f"qnx.yaml contains unsupported configuration values: {exc}") from exc
+    return hashlib.sha256(encoded).hexdigest()
 
 
 def resolve_architecture(config: dict[str, Any] | None = None) -> str:
@@ -146,7 +203,17 @@ def discover_sdp(project_dir: str | Path = ".", config: dict[str, Any] | None = 
     project_path = Path(project_dir)
     configured = ""
     if config:
-        configured = config.get("sdp", {}).get("path", "")
+        configured = (config.get("sdp") or {}).get("path") or ""
+    if configured:
+        candidate = Path(os.path.expandvars(configured)).expanduser()
+        if not candidate.is_absolute():
+            candidate = project_path / candidate
+        if not candidate.is_dir() or not (
+            (candidate / "qnxsdp-env.bat").is_file() or
+            (candidate / "qnxsdp-env.sh").is_file()
+        ):
+            raise ConfigError(f"Configured sdp.path is not a QNX SDP installation: {candidate}")
+        return candidate.resolve()
 
     seen: set[Path] = set()
     for candidate in _candidate_paths(project_path, configured):
@@ -237,6 +304,110 @@ set(CMAKE_CXX_COMPILER_TARGET {compiler_target})
     return toolchain_path
 
 
+def configure_docker_container(project_dir: str | Path, container: str) -> None:
+    """Add an unconfigured Docker container without rewriting existing YAML."""
+    container = container.strip()
+    if not container or "\x00" in container or "\n" in container or "\r" in container:
+        raise ConfigError("Docker container name or ID must be non-empty text on one line")
+
+    path = (Path(project_dir) / "qnx.yaml").resolve()
+    try:
+        with path.open("r", encoding="utf-8", newline="") as stream:
+            original = stream.read()
+        config = yaml.safe_load(original)
+        document = yaml.compose(original, Loader=yaml.SafeLoader)
+    except yaml.YAMLError as exc:
+        raise ConfigError(f"Invalid YAML in {path}: {exc}") from exc
+
+    if not isinstance(config, dict) or not isinstance(document, yaml.MappingNode):
+        raise ConfigError("qnx.yaml must contain a YAML mapping")
+    validate_project(config)
+    docker = config.get("docker")
+    if docker is not None and not isinstance(docker, dict):
+        raise ConfigError("docker must be a mapping")
+    if isinstance(docker, dict):
+        current = docker.get("container")
+        if current is not None and not isinstance(current, str):
+            raise ConfigError("docker.container must be a string")
+        if isinstance(current, str) and current.strip():
+            raise ConfigError("docker.container is already configured; qnx.yaml was not changed")
+
+    expected = copy.deepcopy(config)
+    expected["docker"] = copy.deepcopy(docker) if docker is not None else {}
+    expected["docker"]["container"] = container
+    quoted = json.dumps(container, ensure_ascii=False)
+    newline = "\r\n" if "\r\n" in original else "\n"
+    docker_nodes = [
+        value for key, value in document.value
+        if isinstance(key, yaml.ScalarNode) and key.value == "docker"
+    ]
+    docker_node = docker_nodes[-1] if docker_nodes else None
+
+    if docker_node is None:
+        if document.flow_style:
+            position = document.end_mark.index - 1
+            insertion = (", " if document.value else "") + f"docker: {{container: {quoted}}}"
+        else:
+            position = document.end_mark.index
+            prefix = "" if position == 0 or original[position - 1] in "\r\n" else newline
+            insertion = f"{prefix}docker:{newline}  container: {quoted}{newline}"
+        updated = original[:position] + insertion + original[position:]
+    elif isinstance(docker_node, yaml.MappingNode):
+        container_nodes = [
+            value for key, value in docker_node.value
+            if isinstance(key, yaml.ScalarNode) and key.value == "container"
+        ]
+        if container_nodes:
+            value_node = container_nodes[-1]
+            position = value_node.start_mark.index
+            prefix = "" if position == 0 or original[position - 1].isspace() else " "
+            updated = (
+                original[:position] + prefix + quoted
+                + original[value_node.end_mark.index:]
+            )
+        elif docker_node.flow_style:
+            position = docker_node.end_mark.index - 1
+            insertion = (", " if docker_node.value else "") + f"container: {quoted}"
+            updated = original[:position] + insertion + original[position:]
+        else:
+            position = docker_node.end_mark.index
+            indent = docker_node.value[0][0].start_mark.column
+            prefix = "" if position == 0 or original[position - 1] in "\r\n" else newline
+            insertion = f"{prefix}{' ' * indent}container: {quoted}{newline}"
+            updated = original[:position] + insertion + original[position:]
+    elif docker is None:
+        position = docker_node.start_mark.index
+        prefix = "" if position == 0 or original[position - 1].isspace() else " "
+        updated = (
+            original[:position] + prefix + f"{{container: {quoted}}}"
+            + original[docker_node.end_mark.index:]
+        )
+    else:
+        raise ConfigError("Cannot safely update docker settings; edit qnx.yaml manually")
+
+    try:
+        if yaml.safe_load(updated) != expected:
+            raise ConfigError("Cannot safely update docker settings; edit qnx.yaml manually")
+    except yaml.YAMLError as exc:
+        raise ConfigError("Cannot safely update docker settings; edit qnx.yaml manually") from exc
+
+    temporary_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", newline="", dir=path.parent, delete=False,
+        ) as stream:
+            temporary_path = Path(stream.name)
+            stream.write(updated)
+        temporary_path.chmod(stat.S_IMODE(path.stat().st_mode))
+        with path.open("r", encoding="utf-8", newline="") as stream:
+            if stream.read() != original:
+                raise ConfigError("qnx.yaml changed while configuring Docker; retry init")
+        temporary_path.replace(path)
+    finally:
+        if temporary_path is not None:
+            temporary_path.unlink(missing_ok=True)
+
+
 def init_project(project_dir: str | Path = ".") -> dict[str, Any]:
     """Detect a project and generate qnx.yaml plus CMake support files."""
     project_path = Path(project_dir).resolve()
@@ -295,7 +466,6 @@ def init_project(project_dir: str | Path = ".") -> dict[str, Any]:
             "test_cmd": f"./{artifact_name} --test",
             "timeout_sec": 30,
             "test_timeout_sec": None,
-            "max_latency_us": 0,
         },
     }
 

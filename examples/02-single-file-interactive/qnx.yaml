@@ -18,4 +18,3 @@ run:
   test_cmd: ./app --test
   timeout_sec: 30
   test_timeout_sec: null
-  max_latency_us: 0

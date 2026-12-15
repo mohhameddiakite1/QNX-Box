@@ -124,6 +124,10 @@ $RECYCLE.BIN/
 .Trashes
 .fseventsd
 
+
 # Linux
 .directory
 .Trash-*
+
+/video/
+.github/skills/earshot/

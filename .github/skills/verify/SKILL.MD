@@ -5,7 +5,7 @@ description: Run syntax, import, unit test, and CLI smoke checks to verify QNX-B
 
 # QNX-Box Core/CLI Verification Skill
 
-Verify all created or modified Core/CLI files using deterministic checks before reporting a task as complete. Ensure the `qnx-box-env` Conda environment (`conda activate qnx-box-env`) is active before running any Python commands.
+Verify all created or modified Core/CLI files using deterministic checks before reporting a task as complete. Use the contributor's active project Python environment, such as `.venv` or Conda, when running Python commands.
 
 ## 1. Python Static & Import Checks (Always Run on Modified `.py` Files)
 1. **Syntax & Bytecode Check:**
@@ -14,7 +14,7 @@ Verify all created or modified Core/CLI files using deterministic checks before 
    `python -c "import <module_path>"` (e.g., `import qnx_box.core.config`) to verify there are no missing imports, circular dependencies, or top-level errors.
 3. **Dependency Check (If `requirements.txt` was modified):**
    `python -m pip check`
-4. **Linter & Type Checks (Run if installed in `qnx-box-env`):**
+4. **Linter & Type Checks (Run if installed in the active environment):**
    - `ruff check <modified_file.py>`
    - `mypy <modified_file.py>`
 

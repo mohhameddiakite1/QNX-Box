@@ -109,6 +109,7 @@ is consistent with this access restriction. Timing and wrapped execution
 work. Changing QNX `/proc` permissions is a separate image-policy decision
 and has not been done.
 
-The Linux host logic test is separate from target integration. Confirmation against
-the current code is pending. Automatic agent source builds are Windows-only,
-so Linux needs a matching prebuilt agent for timing telemetry.
+The Linux host logic test is separate from target integration. Linux build, run,
+and test are verified end to end on Ubuntu 24.04. Automatic agent source builds
+are supported on Windows and macOS only, so Linux needs a matching prebuilt
+agent for timing telemetry.

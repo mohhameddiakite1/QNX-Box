@@ -5,8 +5,8 @@
 
 ## Tech Stack & Hard Rules
 - **Python Environment:** Python 3.11+ (3.13 recommended) using standard `venv`/`conda` and `requirements.txt` (`pip install -r requirements.txt`). **Do NOT use `uv` or `pyproject.toml`.**
-- **Conda Environment:** Use the existing `qnx-box-env` environment for project commands: `conda activate qnx-box-env`.
-- **Global CLI Installation:** Install this repository in editable mode with `python -m pip install -e .` from the workspace root. Use `qnx-box` from any directory; keep `setup.py` and `requirements.txt` instead of adding `pyproject.toml` or `uv` tooling.
+- **Project Commands:** Use the contributor's active Python environment, such as `.venv` or Conda. The `qnx-box-env` Conda environment is specific to the existing Windows setup and is not required elsewhere.
+- **CLI Installation:** Install this repository in editable mode with `python -m pip install -e .` from the workspace root. Use `qnx-box` from any directory while that environment is active; keep `setup.py` and `requirements.txt` instead of adding `pyproject.toml` or `uv` tooling.
 - **Web Framework:** Use **Flask** (`qnx_box/server.py`) with Server-Sent Events (`/api/logs/stream`). **Do NOT use FastAPI.**
 - **SSH/SFTP:** Use `paramiko` (and keep `bcrypt==4.0.1; sys_platform == "darwin" and platform_machine == "x86_64"` in `requirements.txt`).
 - **Target C Code:** Standard C11 compiled with QNX `qcc` (`-Vgcc_ntox86_64` or `-Vgcc_ntoaarch64le`).

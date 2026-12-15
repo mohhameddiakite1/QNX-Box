@@ -1,9 +1,10 @@
 project:
   name: 01-hello-qnx
 target:
-  arch: aarch64le
+  arch: auto
   cpus: 2
   memory: 1G
+  idle_timeout_min: 20
   extra_qemu_args: []
   image_path: ''
 sdp:
@@ -17,4 +18,4 @@ run:
   cmd: ./hello-qnx
   test_cmd: ./hello-qnx --test
   timeout_sec: 30
-  max_latency_us: 0
+  test_timeout_sec: null

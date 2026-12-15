@@ -45,9 +45,11 @@ async function refreshStatus() {
     container.appendChild(makePill("Host", status.host_os, null, null));
     container.appendChild(makePill("Arch", status.arch, null, null));
     container.appendChild(
-      status.sdp_found
-        ? makePill("SDP", "found", "ok", "dot-ok")
-        : makePill("SDP", "missing", "bad", "dot-bad")
+      status.container_status === "stopped"
+        ? makePill("SDP", "container stopped", "neutral", "dot-idle")
+        : status.sdp_found
+          ? makePill("SDP", "found", "ok", "dot-ok")
+          : makePill("SDP", "missing", "bad", "dot-bad")
     );
     container.appendChild(
       status.qemu_running
