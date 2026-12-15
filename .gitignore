@@ -128,3 +128,5 @@ $RECYCLE.BIN/
 # Linux
 .directory
 .Trash-*
+
+/video/
