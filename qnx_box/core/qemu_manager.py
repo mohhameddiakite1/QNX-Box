@@ -33,6 +33,38 @@ class QemuError(RuntimeError):
     """Raised when an image or VM cannot be prepared or stopped."""
 
 
+def _auto_acceleration_args(
+    architecture: str, extra_args: list[Any]
+) -> list[str] | None:
+    """Return KVM acceleration arguments for a Linux host, when safe.
+
+    QEMU uses pure software emulation (TCG) unless an accelerator is
+    requested. The x86_64 QNX guest's sshd crashes at startup on the
+    emulated CPU, which lacks PCID support, so tests die waiting for SSH
+    on Linux even though the guest itself is healthy. When the host is a
+    Linux x86_64 machine with an accessible /dev/kvm, engage KVM with the
+    host CPU model. Returns None, leaving the command untouched, on other
+    host platforms, for other guest architectures, when /dev/kvm is not
+    usable, or when the user already chose an accelerator, a CPU model or
+    a machine in extra_qemu_args.
+    """
+    if platform.system() != "Linux":
+        return None
+    if architecture != "x86_64":
+        return None
+    if platform.machine().lower() not in {"x86_64", "amd64"}:
+        return None
+    kvm = Path("/dev/kvm")
+    if not kvm.exists() or not os.access(kvm, os.R_OK | os.W_OK):
+        return None
+    tokens = [str(argument) for argument in extra_args]
+    if any(token in {"-accel", "-cpu", "-machine"} for token in tokens):
+        return None
+    if any(token.startswith("accel=") for token in tokens):
+        return None
+    return ["-accel", "kvm", "-cpu", "host"]
+
+
 class QemuManager:
     """Resolve QNX images and manage a single warm QEMU process."""
 
@@ -635,6 +667,7 @@ class QemuManager:
         extra_args = target_config.get("extra_qemu_args", [])
         if not isinstance(extra_args, list):
             extra_args = []
+        acceleration = _auto_acceleration_args(self.architecture, extra_args)
 
         log_dir = Path.home() / ".qnx-box" / "logs"
         log_dir.mkdir(parents=True, exist_ok=True)
@@ -678,7 +711,10 @@ class QemuManager:
                 "virtio-rng-device,rng=rng0",
             ]
         else:
-            machine_args = ["-smp", str(cpus), "-cpu", "max"]
+            if acceleration is not None:
+                machine_args = [*acceleration, "-smp", str(cpus)]
+            else:
+                machine_args = ["-smp", str(cpus), "-cpu", "max"]
             disk_args = [
                 "-drive",
                 f"file={disk_path}{disk_format},if=ide,id=drv0",
