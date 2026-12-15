@@ -1,0 +1,21 @@
+project:
+  name: 01-hello-qnx
+target:
+  arch: auto
+  cpus: 2
+  memory: 1G
+  idle_timeout_min: 20
+  extra_qemu_args: []
+  image_path: ''
+sdp:
+  path: ''
+build:
+  system: cmake
+  cmd: cmake -G "Ninja" -S . -B .qnx-box/build -DCMAKE_TOOLCHAIN_FILE=.qnx-box/qnx800.toolchain.cmake
+    && cmake --build .qnx-box/build
+  artifact: .qnx-box/build/hello-qnx
+run:
+  cmd: ./hello-qnx
+  test_cmd: ./hello-qnx --test
+  timeout_sec: 30
+  test_timeout_sec: null

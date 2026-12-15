@@ -95,7 +95,7 @@ sdp:
 
 build:
   system: cmake           # Auto-detected: "cmake", "makefile", or "single-file"
-  cmd: cmake -B .qnx-box/build -DCMAKE_TOOLCHAIN_FILE=.qnx-box/qnx800.toolchain.cmake && cmake --build .qnx-box/build
+  cmd: cmake -G "Ninja" -S . -B .qnx-box/build -DCMAKE_TOOLCHAIN_FILE=.qnx-box/qnx800.toolchain.cmake && cmake --build .qnx-box/build
   artifact: .qnx-box/build/my-qnx-app
 
 run:
@@ -129,10 +129,16 @@ qnx-box/
 ├── qnx_box.py                      # Optional source-tree wrapper for the CLI
 ├── qnx_box/                        # [PERSON 1] Python Core Engine & Flask Server
 │   ├── __init__.py
-│   ├── cli.py                      # CLI commands: init, build, run, test, export-ci, studio
+│   ├── cli.py                      # CLI commands: init, build, run, test, status, stop, shell, export-ci, studio
 │   ├── server.py                   # Flask REST API + SSE log streaming server
 │   └── core/
 │       ├── config.py               # qnx.yaml parser, 3-tier SDP discovery, CMake generator
+│       ├── build.py                # Build orchestration, ELF validation, generated-command updates
+│       ├── orchestrator.py         # Headless build -> VM -> deploy -> run/test workflow
+│       ├── target_agent.py         # Finds or builds the architecture-matched qnx-agent
+│       ├── vm_watchdog.py          # Idle auto-stop watchdog for the warm VM
+│       ├── interactive.py          # Interactive terminal I/O for run and shell
+│       ├── mac_container.py        # Docker container lease for macOS builds
 │       ├── compilers/
 │       │   ├── base.py             # Abstract CompilerDriver interface
 │       │   ├── windows.py          # Native cmd.exe + qnxsdp-env.bat driver
@@ -181,7 +187,7 @@ qnx-box/
    * **Image Resolution:** Uses `target.image_path` if specified in `qnx.yaml`; otherwise checks `~/.qnx-box/images/{arch}/` and invokes `mkqnximage --type=qemu --arch={arch}` if not cached. On macOS, image generation runs inside the existing container using the mounted project for staging; QEMU runs on the host.
    * **Architecture-Specific QEMU:** x86_64 uses IDE disk and PCI VirtIO devices. AArch64 uses the `virt-5.2` machine with Cortex-A57, VirtIO block/network/RNG devices, and requires the QNX AArch64 `startup-qemu-virt` and `devb-virtio` components. Both architectures have passed Windows CLI run/test verification.
    * **Warm VM State (`~/.qnx-box/state.json`):** Tracks the QEMU PID, executable identity, forwarded SSH and monitor ports, architecture, start/activity timestamps, idle timeout, and watchdog token. `run` reuses a live tracked VM; otherwise it starts QEMU and polls SSH until ready. The `status` and `stop` commands inspect and control this tracked VM.
-   * **Cached Image Recovery:** Cached images are reused when their expected files exist; disk integrity is not automatically checked. If a cached disk is corrupted, users currently need to preserve/rename it and let QNX-Box build a replacement.
+   * **Cached Image Recovery:** Generated images are stored as a raw disk plus a QNX-generated flat VMDK descriptor, and QNX-Box validates both before reuse. If it reports an incomplete or unverifiable cached image, preserve or rename `~/.qnx-box/images/<arch>` and let QNX-Box build a replacement. Custom `target.image_path` images are used as configured.
    * **Idle Watchdog:** Background VMs default to a 20-minute idle timeout (`target.idle_timeout_min`); set it to `0` to disable. The watchdog warns before stopping an idle VM.
    * **Run/Test Lifecycle:** `qnx-box run` leaves the VM running. Interactive runs forward terminal input and have no wall-clock timeout; non-interactive runs use `run.timeout_sec`. `qnx-box test` stops the VM after execution and has no timeout by default; `run.test_timeout_sec` optionally sets a hard maximum.
 
@@ -270,7 +276,7 @@ least-privilege machine because workflow code executes on the runner.
 | Host Platform | Build Implementation | QEMU / Target Verification | Agent Auto-Build |
 | :--- | :--- | :--- | :--- |
 | **Windows 10/11** | Native `qnxsdp-env.bat` + `qcc` | Verified end-to-end on x86_64 and aarch64le QNX/QEMU using CLI `run` and `test`; Studio was user-tested on Windows | Implemented and verified for both targets |
-| **Linux** | Native `qnxsdp-env.sh` + `qcc` driver implemented; current confirmation pending | Await confirmation against current code | Not implemented; matching prebuilt agent is needed for timing telemetry |
+| **Linux** | Native `qnxsdp-env.sh` + `qcc` driver | Verified end-to-end (CLI build, run, and test) on Ubuntu 24.04 with a real SDP 8.0 | Not implemented; matching prebuilt agent is needed for timing telemetry |
 | **macOS** | Existing user-prepared Docker container; QNX tools run inside it | x86_64 CLI and Studio run/test, and aarch64le CLI run/test, verified on an Intel Mac; Apple Silicon unverified | Implemented using the container; x86_64 verified on Intel Mac |
 
 ---
@@ -283,4 +289,4 @@ least-privilege machine because workflow code executes on the runner.
   2. Auto-generated QNX 8.0 CMake toolchain (`qnx800.toolchain.cmake`).
   3. Native QNX 8.0 C target binary (`target-agent/src/main.c`) using `ClockCycles()` and QNX `/proc` `devctl()` APIs.
   4. QNX 8.0 sample applications in `examples/`; the repository's QNX workflow runs `examples/02-single-file-interactive`.
-* **Bonus Prize Readiness:** A `CODELAB.md` tutorial remains planned.
+* **Bonus Prize Readiness:** A beginner-friendly [`CODELAB.md`](../CODELAB.md) tutorial is provided.
